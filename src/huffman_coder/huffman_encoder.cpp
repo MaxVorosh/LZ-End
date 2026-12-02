@@ -3,11 +3,11 @@
 #include <algorithm>
 
 void HuffmanEncoder::encode(char symbol) {
-  writer_.writeBits(code_[symbol], length_[symbol]);
+  writer_.writeBits(code_[static_cast<uint8_t>(symbol)], length_[static_cast<uint8_t>(symbol)]);
 }
 
 void HuffmanEncoder::scan(char symbol) {
-  ++nodes_[symbol].freq;
+  ++nodes_[static_cast<uint8_t>(symbol)].freq;
 }
 
 void HuffmanEncoder::buildTable() {

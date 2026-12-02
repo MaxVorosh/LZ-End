@@ -25,6 +25,8 @@ public:
         for (int i = 0; i < 512; ++i) {
             nodes_[i] = Node{0, i, 0, 0};
         }
+        std::fill(code_, code_ + 256, 0);
+        std::fill(length_, length_ + 256, 0);
     }
 
     void encode(char symbol);
@@ -52,7 +54,7 @@ private:
 
     uint8_t length_[256];
     uint64_t code_[256];
-    Node nodes_[512];
+    Node nodes_[513];
     bool write_to_file_;
 
     BitWriter writer_;

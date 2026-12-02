@@ -4,6 +4,7 @@
 #include "utils/phrase_types.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <iostream>
 
 struct WaveletNode {
@@ -44,11 +45,13 @@ class HuffmanShapedWaveletTree {
         }
     };
 
+    using PhraseExtractor = std::function<std::vector<uint8_t>(const Phrase&)>;
+
     WaveletNode convert(InBetweenWaveletNode&& node) {
         return WaveletNode{node.l, node.r, BitVector(std::move(node.index)), node.symb};
     }
 public:
-    void build(PhraseVector& phrases);
+    void build(PhraseVector& phrases, PhraseExtractor extractor = {});
 
     std::vector<WaveletNode>& getTree() {
         return nodes_;

@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <vector>
+#include <functional>
 
 static PhraseVector MakePhrases(const std::vector<std::pair<char, std::uint64_t>>& specs) {
   PhraseVector phrases;
@@ -88,6 +89,99 @@ TEST(HuffmanShapedWaveletTreeTest, GettersReturnReference) {
   EXPECT_GE(nodes.size(), 1u);
 }
 
+TEST(HuffmanShapedWaveletTreeTest, BuildWithExtractorReturnsChar) {
+  auto phrases = MakePhrases({{'a', 10}, {'b', 20}, {'c', 30}});
+  HuffmanShapedWaveletTree tree;
+  
+  std::vector<uint8_t> extracted_bytes;
+  tree.build(phrases, [&extracted_bytes](const Phrase& p) {
+    std::vector<uint8_t> result = {static_cast<uint8_t>(p.m_char)};
+    extracted_bytes.insert(extracted_bytes.end(), result.begin(), result.end());
+    return result;
+  });
+  
+  ASSERT_EQ(extracted_bytes.size(), 3u);
+  EXPECT_EQ(extracted_bytes[0], 'a');
+  EXPECT_EQ(extracted_bytes[1], 'b');
+  EXPECT_EQ(extracted_bytes[2], 'c');
+}
+
+TEST(HuffmanShapedWaveletTreeTest, BuildWithExtractorReturnsLinkAsBytes) {
+  auto phrases = MakePhrases({{'a', 10}, {'b', 20}, {'c', 30}});
+  HuffmanShapedWaveletTree tree;
+  
+  std::vector<uint8_t> extracted_bytes;
+  tree.build(phrases, [&extracted_bytes](const Phrase& p) {
+    std::vector<uint8_t> result;
+    result.push_back(static_cast<uint8_t>(p.m_link & 0xFF));
+    result.push_back(static_cast<uint8_t>((p.m_link >> 8) & 0xFF));
+    extracted_bytes.insert(extracted_bytes.end(), result.begin(), result.end());
+    return result;
+  });
+  
+  ASSERT_EQ(extracted_bytes.size(), 6u);
+  EXPECT_EQ(extracted_bytes[0], 10u);
+  EXPECT_EQ(extracted_bytes[1], 0u);
+  EXPECT_EQ(extracted_bytes[2], 20u);
+  EXPECT_EQ(extracted_bytes[3], 0u);
+  EXPECT_EQ(extracted_bytes[4], 30u);
+  EXPECT_EQ(extracted_bytes[5], 0u);
+}
+
+TEST(HuffmanShapedWaveletTreeTest, BuildWithExtractorReturnsLenAsBytes) {
+  auto phrases = MakePhrases({{'a', 5}, {'b', 10}, {'c', 15}});
+  HuffmanShapedWaveletTree tree;
+  
+  std::vector<uint8_t> extracted_bytes;
+  tree.build(phrases, [&extracted_bytes](const Phrase& p) {
+    std::vector<uint8_t> result;
+    result.push_back(static_cast<uint8_t>(p.m_len & 0xFF));
+    result.push_back(static_cast<uint8_t>((p.m_len >> 8) & 0xFF));
+    extracted_bytes.insert(extracted_bytes.end(), result.begin(), result.end());
+    return result;
+  });
+  
+  ASSERT_EQ(extracted_bytes.size(), 6u);
+  EXPECT_EQ(extracted_bytes[0], 6u);
+  EXPECT_EQ(extracted_bytes[1], 0u);
+  EXPECT_EQ(extracted_bytes[2], 11u);
+  EXPECT_EQ(extracted_bytes[3], 0u);
+  EXPECT_EQ(extracted_bytes[4], 16u);
+  EXPECT_EQ(extracted_bytes[5], 0u);
+}
+
+TEST(HuffmanShapedWaveletTreeTest, BuildWithExtractorMultipleBytesPerPhrase) {
+  auto phrases = MakePhrases({{'x', 100}, {'y', 200}});
+  HuffmanShapedWaveletTree tree;
+  
+  std::vector<uint8_t> extracted_bytes;
+  tree.build(phrases, [&extracted_bytes](const Phrase& p) {
+    std::vector<uint8_t> result;
+    result.push_back(static_cast<uint8_t>(p.m_char));
+    result.push_back(static_cast<uint8_t>(p.m_link & 0xFF));
+    result.push_back(static_cast<uint8_t>((p.m_link >> 8) & 0xFF));
+    extracted_bytes.insert(extracted_bytes.end(), result.begin(), result.end());
+    return result;
+  });
+  
+  ASSERT_EQ(extracted_bytes.size(), 6u);
+  EXPECT_EQ(extracted_bytes[0], 'x');
+  EXPECT_EQ(extracted_bytes[1], 100u);
+  EXPECT_EQ(extracted_bytes[2], 0u);
+  EXPECT_EQ(extracted_bytes[3], 'y');
+  EXPECT_EQ(extracted_bytes[4], 200u);
+  EXPECT_EQ(extracted_bytes[5], 0u);
+}
+
+TEST(HuffmanShapedWaveletTreeTest, BuildWithoutExtractorStillWorks) {
+  auto phrases = MakePhrases({{'a', 0}, {'b', 1}, {'c', 2}});
+  HuffmanShapedWaveletTree tree;
+  
+  EXPECT_NO_THROW(tree.build(phrases));
+  auto& nodes = tree.getTree();
+  EXPECT_GE(nodes.size(), 1u);
+}
+
 TEST(HuffmanShapedWaveletTreeTest, RankSingleSymbol) {
   auto phrases = MakePhrases({{'a', 0}, {'a', 1}, {'a', 2}, {'a', 3}, {'a', 4}});
   HuffmanShapedWaveletTree tree;
@@ -95,6 +189,7 @@ TEST(HuffmanShapedWaveletTreeTest, RankSingleSymbol) {
   EXPECT_EQ(tree.rank('a', 0), 1u);
   EXPECT_EQ(tree.rank('a', 1), 2u);
   EXPECT_EQ(tree.rank('a', 2), 3u);
+  EXPECT_EQ(tree.rank('a', 3), 4u);
   EXPECT_EQ(tree.rank('a', 4), 5u);
   EXPECT_EQ(tree.rank('a', 10), 5u);
 }

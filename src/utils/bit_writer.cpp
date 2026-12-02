@@ -11,9 +11,11 @@ void BitWriter::writeBit(int v) {
 }
 
 void BitWriter::writeBits(int v, int count) {
+  if (count <= 0) return;
+  v &= (count >= 32) ? 0xFFFFFFFFu : ((1u << count) - 1u);
   while (count > 0) {
     int chunk = std::min(count, 8);
-    bits_ = (bits_ << chunk) | v;
+    bits_ = (bits_ << chunk) | ((v >> (count - chunk)) & ((1 << chunk) - 1));
     position_ += chunk;
     count -= chunk;
     if (position_ >= 8) {
@@ -25,6 +27,9 @@ void BitWriter::writeBits(int v, int count) {
 void BitWriter::flush() {
   while (position_ >= 8) {
     position_ -= 8;
+    if (capacity_ > 0 && bytes_written_ >= capacity_) {
+      break;
+    }
     *current_ = (bits_ >> position_) & 0xFF;
     ++current_;
     ++bytes_written_;
@@ -39,4 +44,3 @@ int BitWriter::finish() {
   }
   return bytes_written_;
 }
-

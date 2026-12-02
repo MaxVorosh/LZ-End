@@ -2,6 +2,7 @@
 
 #include "bit_writer.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <utility>
@@ -14,8 +15,8 @@ public:
             capacity_ = 1;
             bytes_ = 1;
         }
-        data_ = new uint8_t[bytes_];
-        bw = BitWriter(data_);
+        data_ = new uint8_t[bytes_]();
+        bw = BitWriter(data_, bytes_);
     }
 
     SimpleBitVector(const SimpleBitVector&) = delete;
@@ -28,7 +29,7 @@ public:
         other.size_ = 0;
         other.capacity_ = 0;
         other.bytes_ = 0;
-        bw.update_ptr(data_);
+        bw.update_ptr(data_, bytes_);
     }
 
     SimpleBitVector& operator=(SimpleBitVector&& other) noexcept {
@@ -43,7 +44,7 @@ public:
             other.size_ = 0;
             other.capacity_ = 0;
             other.bytes_ = 0;
-            bw.update_ptr(data_);
+            bw.update_ptr(data_, bytes_);
         }
         return *this;
     }
@@ -54,13 +55,13 @@ public:
 
     void write(int k, int bits) {
         if (size_ + bits >= capacity_) {
-            capacity_ = capacity_ * 2;
+            capacity_ = std::max(capacity_ * 2, size_ + bits);
             int old_bytes = bytes_;
             bytes_ = (capacity_ + 7) / 8;
             uint8_t* old_data = data_;
-            data_ = new uint8_t[bytes_];
+            data_ = new uint8_t[bytes_]();
             memcpy(data_, old_data, old_bytes);
-            bw.update_ptr(data_);
+            bw.update_ptr(data_, bytes_);
             delete[] old_data;
         }
         bw.writeBits(k, bits);
@@ -68,6 +69,19 @@ public:
     }
 
     void finish() {
+        if (size_ % 8 != 0) {
+            int pad = 8 - (size_ % 8);
+            if (size_ + pad >= capacity_) {
+                capacity_ = std::max(capacity_ * 2, size_ + pad);
+                int old_bytes = bytes_;
+                bytes_ = (capacity_ + 7) / 8;
+                uint8_t* old_data = data_;
+                data_ = new uint8_t[bytes_]();
+                memcpy(data_, old_data, old_bytes);
+                bw.update_ptr(data_, bytes_);
+                delete[] old_data;
+            }
+        }
         bw.finish();
     }
 
@@ -76,7 +90,7 @@ public:
     }
 
     uint8_t get_byte(int i) const {
-        if (i * 8 > size_) {
+        if (i < 0 || i >= (int)bytes_) {
             return 0;
         }
         return data_[i];
@@ -91,7 +105,7 @@ private:
 
 class BitVector {
 public:
-    BitVector() : bv(1), data_(1) {}
+    BitVector() : bv(1), data_(1), block_size_(1), superblock_size_(1) {}
     BitVector(SimpleBitVector&& bv);
     BitVector(const BitVector& other) = delete;
     BitVector(BitVector&& other) noexcept

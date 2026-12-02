@@ -3,12 +3,26 @@
 
 #include <algorithm>
 #include <iostream>
+#include <vector>
 
-void HuffmanShapedWaveletTree::build(PhraseVector& phrases) {
+void HuffmanShapedWaveletTree::build(PhraseVector& phrases, PhraseExtractor extractor) {
     int n = phrases.size();
     HuffmanEncoder encoder(nullptr);
+    
+    std::vector<std::vector<uint8_t>> extracted_data;
+    extracted_data.reserve(n);
+    
     for (int i = 0; i < n; ++i) {
-        encoder.scan(phrases[i].m_char);
+        std::vector<uint8_t> bytes;
+        if (extractor) {
+            bytes = extractor(phrases[i]);
+        } else {
+            bytes = {static_cast<uint8_t>(phrases[i].m_char)};
+        }
+        extracted_data.push_back(bytes);
+        for (uint8_t b : bytes) {
+            encoder.scan(static_cast<char>(b));
+        }
     }
     encoder.buildTable();
     const uint64_t* codes = encoder.getCodes();
@@ -22,9 +36,12 @@ void HuffmanShapedWaveletTree::build(PhraseVector& phrases) {
     std::vector<InBetweenWaveletNode> internal_nodes;
     internal_nodes.push_back(InBetweenWaveletNode{0, 0, SimpleBitVector(1), 0});
     for (int i = 0; i < n; ++i) {
-        build_symb(phrases[i].m_char, codes[phrases[i].m_char], lengths[phrases[i].m_char], internal_nodes);
+        for (uint8_t b : extracted_data[i]) {
+            build_symb(static_cast<char>(b), codes[b], lengths[b], internal_nodes);
+        }
     }
     for (int i = 0; i < internal_nodes.size(); ++i) {
+        internal_nodes[i].index.finish();
         nodes_.emplace_back(convert(std::move(internal_nodes[i])));
     }
 }
@@ -55,14 +72,15 @@ uint32_t HuffmanShapedWaveletTree::rank(char c, uint32_t pos) const {
     
     uint64_t code = code_[static_cast<unsigned char>(c)];
     int current_node = 0;
+    uint32_t r = 0;
     
     for (int i = 0; i < len; ++i) {
         uint8_t bit = (code >> (len - i - 1)) & 1;
         const WaveletNode& node = nodes_[current_node];
-        uint32_t r = node.index.rank(pos, bit);
+        r = node.index.rank(pos + 1, bit);
         if (r == 0) return 0;
         pos = r - 1;
         current_node = (bit == 0) ? node.l : node.r;
     }
-    return 1;
+    return r;
 }

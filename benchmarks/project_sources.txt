@@ -1,0 +1,2124 @@
+
+// ===== include/base_coder/base_reader.hpp =====
+#pragma once
+
+#include "utils/phrase_types.hpp"
+
+class BaseReader {
+public:
+    virtual int read_lzend_phrases(const char* filename, PhraseVector& phrases) = 0;
+};
+
+// ===== include/base_coder/base_writer.hpp =====
+#pragma once
+
+#include "utils/phrase_types.hpp"
+
+class BaseWriter {
+public:
+    virtual ~BaseWriter() = default;
+    virtual int write_lzend_phrases(const char* filename, const PhraseVector& phrases) = 0;
+};
+
+// ===== include/base_coder/initial_parser.hpp =====
+#pragma once
+
+#include "compute_lzend.hpp"
+
+#include <cinttypes>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <vector>
+
+typedef lzend_phrase<char, std::uint64_t, std::uint64_t> Phrase;
+typedef space_efficient_vector<Phrase> PhraseVector;
+
+int parse_to_lzend_phrases(char* filename, PhraseVector* parsing) {
+    std::ifstream in(filename, std::ios::binary | std::ios::ate);
+    if (!in) {
+        std::fprintf(stderr, "Failed to open file\n");
+        return 1;
+    }
+    const std::streamsize size = in.tellg();
+    in.seekg(0, std::ios::beg);
+    char* text = (size > 0) ? (char*)std::malloc((size_t)size) : (char*)std::malloc(1);
+    if (size > 0) in.read(text, size);
+    compute_lzend<char, std::uint64_t>(text, (std::uint64_t)size, parsing, false);
+    std::printf("Number of phrases: %zu\n", parsing->size());
+    std::free(text);
+}
+// ===== include/huffman_coder/huffman_decoder.hpp =====
+#pragma once
+
+#include "utils/bit_reader.hpp"
+
+#include <cstdint>
+#include <cstring>
+#include <algorithm>
+
+class HuffmanDecoder {
+public:
+    HuffmanDecoder(uint8_t* in_start, uint8_t* in_end): br_(in_start, in_end) {
+        std::fill(codelen_count_, codelen_count_ + 17, 0);
+        std::fill(symbol_length_, symbol_length_ + 256, 0);
+    }
+
+    void readTable();
+    uint8_t decodeOne();
+    void assignCodes();
+
+    int length() {
+        return num_symbols_;
+    }
+private:
+    const int sym_bits_ = 8;
+
+    BitReader br_;
+
+    int num_symbols_;
+    int codelen_count_[17];
+    int symbol_length_[256];
+    uint8_t symbol_[256];
+    int min_codelen_ = 256;
+    int max_codelen_ = 0;
+    char bits_to_len_[2048]; // 2^11, the max length of a symbol in decoder
+    char bits_to_sym_[2048]; // 2^11, the max length of a symbol in decoder
+};
+
+// ===== include/huffman_coder/huffman_encoder.hpp =====
+#pragma once
+
+#include "utils/bit_writer.hpp"
+
+#include <cstdint>
+#include <cmath>
+
+class HuffmanEncoder {
+    struct Node {
+        int freq;
+        int symbol;
+        Node* l;
+        Node* r;
+    };
+
+    // For sorting on frequency.
+    struct Comparator {
+        bool operator()(const Node* l, const Node* r) {
+            return l->freq > r->freq;
+        }
+    };
+
+public:
+    HuffmanEncoder(uint8_t* out) : writer_(out), write_to_file_(out) {
+        for (int i = 0; i < 512; ++i) {
+            nodes_[i] = Node{0, i, 0, 0};
+        }
+        std::fill(code_, code_ + 256, 0);
+        std::fill(length_, length_ + 256, 0);
+    }
+
+    void encode(char symbol);
+    void scan(char symbol);
+    void buildTable();
+    void walk(Node* n, int level);
+    void writeTable(int num_symbols);
+    void buildCodes(int num_symbols);
+    void limitLength(int num_symbols);
+
+    const uint64_t* getCodes() const {
+        return code_;
+    }
+
+    const uint8_t* getLengths() const {
+        return length_;
+    }
+    
+    int finish() {
+        return writer_.finish();
+    }
+private:
+    const int max_symbols_ = 256;
+    const int kMaxHuffCodeLength = 11;
+
+    uint8_t length_[256];
+    uint64_t code_[256];
+    Node nodes_[513];
+    bool write_to_file_;
+
+    BitWriter writer_;
+};
+
+// ===== include/huffman_coder/huffman_reader.hpp =====
+#pragma once
+
+#include "base_coder/base_reader.hpp"
+
+class HuffmanReader : public BaseReader {
+    int read_lzend_phrases(const char* filename, PhraseVector& phrases) override;
+};
+// ===== include/huffman_coder/huffman_shaped_wavelet_tree.hpp =====
+#pragma once
+
+#include "utils/bit_vector.hpp"
+#include "utils/phrase_types.hpp"
+
+#include <cstdint>
+#include <functional>
+#include <iostream>
+
+struct WaveletNode {
+    uint32_t l = -1;
+    uint32_t r = -1;
+    BitVector index;
+    char symb;
+};
+
+class HuffmanShapedWaveletTree {
+
+    struct InBetweenWaveletNode {
+        uint32_t l = -1;
+        uint32_t r = -1;
+        SimpleBitVector index;
+        char symb;
+
+        InBetweenWaveletNode() : index(1) {}
+        InBetweenWaveletNode(uint32_t l_, uint32_t r_, SimpleBitVector&& idx, char s)
+            : l(l_), r(r_), index(std::move(idx)), symb(s) {}
+
+        InBetweenWaveletNode(const InBetweenWaveletNode&) = delete;
+        InBetweenWaveletNode& operator=(const InBetweenWaveletNode&) = delete;
+
+        InBetweenWaveletNode(InBetweenWaveletNode&& other) noexcept
+            : l(other.l), r(other.r), index(std::move(other.index)), symb(other.symb) {
+            other.l = -1;
+            other.r = -1;
+            other.symb = 0;
+        }
+
+        InBetweenWaveletNode& operator=(InBetweenWaveletNode&& other) noexcept {
+            if (this != &other) {
+                l = other.l; r = other.r; index = std::move(other.index); symb = other.symb;
+                other.l = -1; other.r = -1; other.symb = 0;
+            }
+            return *this;
+        }
+    };
+
+    using PhraseExtractor = std::function<std::vector<uint8_t>(const Phrase&)>;
+
+    WaveletNode convert(InBetweenWaveletNode&& node) {
+        return WaveletNode{node.l, node.r, BitVector(std::move(node.index)), node.symb};
+    }
+public:
+    void build(PhraseVector& phrases, PhraseExtractor extractor = {});
+
+    std::vector<WaveletNode>& getTree() {
+        return nodes_;
+    }
+
+    // Rank: count occurrences of symbol 'c' up to position 'pos' in the sequence
+    uint32_t rank(char c, uint32_t pos) const;
+
+private:
+    void build_symb(char s, uint64_t code, uint8_t length, std::vector<InBetweenWaveletNode>& internal_nodes);
+private:
+    std::vector<WaveletNode> nodes_;
+    uint64_t code_[256];
+    uint8_t length_[256];
+};
+// ===== include/huffman_coder/huffman_writer.hpp =====
+#pragma once
+
+#include "base_coder/base_writer.hpp"
+
+class HuffmanWriter : public BaseWriter {
+    int write_lzend_phrases(const char* filename, const PhraseVector& phrases) override;
+};
+// ===== include/simple_coder/simple_reader.hpp =====
+#pragma once
+
+#include "utils/phrase_types.hpp"
+#include "base_coder/base_reader.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <fstream>
+#include <vector>
+
+class SimpleReader : public BaseReader {
+    int read_lzend_phrases(const char* filename, PhraseVector& phrases) override;
+};
+
+// ===== include/simple_coder/simple_writer.hpp =====
+#pragma once
+
+#include "utils/phrase_types.hpp"
+#include "base_coder/base_writer.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <vector>
+#include <fstream>
+
+class SimpleWriter : public BaseWriter {
+    int write_lzend_phrases(const char* filename, const PhraseVector& phrases) override;
+};
+
+// ===== include/utils/bit_reader.hpp =====
+#pragma once
+
+#include <cstdint>
+
+class BitReader {
+public:
+  BitReader(uint8_t* buffer, uint8_t* end)
+    : current_(buffer),
+      end_(end) {
+    refill();
+  }
+
+  // Consume one bit.  Result is 0 or 1.
+  int readBit();
+
+  int readBits(int count);
+
+  void byteAlign();
+
+  // Fill buffer with up to 32 bits.
+  void refill();
+
+  uint32_t bits() {
+    return bits_;
+  }
+
+private:
+  uint8_t* current_;
+  uint8_t* end_;
+  uint32_t bits_ = 0;
+  int position_ = 24;
+};
+// ===== include/utils/bit_vector.hpp =====
+#pragma once
+
+#include "bit_writer.hpp"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <utility>
+#include <vector>
+
+class SimpleBitVector {
+public:
+    SimpleBitVector(uint32_t n) : size_(0), capacity_(n), bytes_((n + 7) / 8) {
+        if (n == 0) {
+            capacity_ = 1;
+            bytes_ = 1;
+        }
+        data_ = new uint8_t[bytes_]();
+        bw = BitWriter(data_, bytes_);
+    }
+
+    SimpleBitVector(const SimpleBitVector&) = delete;
+    SimpleBitVector& operator=(const SimpleBitVector&) = delete;
+
+    SimpleBitVector(SimpleBitVector&& other) noexcept
+        : size_(other.size_), capacity_(other.capacity_), bytes_(other.bytes_),
+          data_(other.data_), bw(other.bw) {
+        other.data_ = nullptr;
+        other.size_ = 0;
+        other.capacity_ = 0;
+        other.bytes_ = 0;
+        bw.update_ptr(data_, bytes_);
+    }
+
+    SimpleBitVector& operator=(SimpleBitVector&& other) noexcept {
+        if (this != &other) {
+            delete[] data_;
+            size_ = other.size_;
+            capacity_ = other.capacity_;
+            bytes_ = other.bytes_;
+            data_ = other.data_;
+            bw = other.bw;
+            other.data_ = nullptr;
+            other.size_ = 0;
+            other.capacity_ = 0;
+            other.bytes_ = 0;
+            bw.update_ptr(data_, bytes_);
+        }
+        return *this;
+    }
+
+    ~SimpleBitVector() {
+        delete[] data_;
+    }
+
+    void write(int k, int bits) {
+        if (size_ + bits >= capacity_) {
+            capacity_ = std::max(capacity_ * 2, size_ + bits);
+            int old_bytes = bytes_;
+            bytes_ = (capacity_ + 7) / 8;
+            uint8_t* old_data = data_;
+            data_ = new uint8_t[bytes_]();
+            memcpy(data_, old_data, old_bytes);
+            bw.update_ptr(data_, bytes_);
+            delete[] old_data;
+        }
+        bw.writeBits(k, bits);
+        size_ += bits;
+    }
+
+    void finish() {
+        if (size_ % 8 != 0) {
+            int pad = 8 - (size_ % 8);
+            if (size_ + pad >= capacity_) {
+                capacity_ = std::max(capacity_ * 2, size_ + pad);
+                int old_bytes = bytes_;
+                bytes_ = (capacity_ + 7) / 8;
+                uint8_t* old_data = data_;
+                data_ = new uint8_t[bytes_]();
+                memcpy(data_, old_data, old_bytes);
+                bw.update_ptr(data_, bytes_);
+                delete[] old_data;
+            }
+        }
+        bw.finish();
+    }
+
+    uint32_t getSize() const {
+        return size_;
+    }
+
+    uint8_t get_byte(int i) const {
+        if (i < 0 || i >= (int)bytes_) {
+            return 0;
+        }
+        return data_[i];
+    }
+private:
+    uint32_t size_; // in bits
+    uint32_t capacity_; // in bits
+    uint32_t bytes_;
+    uint8_t* data_;
+    BitWriter bw;
+};
+
+class BitVector {
+public:
+    BitVector() : bv(1), data_(1), block_size_(1), superblock_size_(1) {}
+    BitVector(SimpleBitVector&& bv);
+    BitVector(const BitVector& other) = delete;
+    BitVector(BitVector&& other) noexcept
+        : bv(std::move(other.bv)), data_(std::move(other.data_)),
+          superblocks(std::move(other.superblocks)),
+          blocks(std::move(other.blocks)),
+          block_size_(other.block_size_),
+          superblock_size_(other.superblock_size_) {}
+
+    BitVector& operator=(BitVector&& other) noexcept {
+        if (this != &other) {
+            bv = std::move(other.bv);
+            data_ = std::move(other.data_);
+            superblocks = std::move(other.superblocks);
+            blocks = std::move(other.blocks);
+            block_size_ = other.block_size_;
+            superblock_size_ = other.superblock_size_;
+        }
+        return *this;
+    }
+
+    // Returns number of bits, equals to 'bit' on prefix i
+    int rank(int i, int bit) const;
+    // TODO
+    // int select(int i, int bit);
+
+private:
+    SimpleBitVector bv;
+    SimpleBitVector data_;
+    std::vector<uint8_t> superblocks;
+    std::vector<uint8_t> blocks;
+    int block_size_;
+    int superblock_size_;
+};
+
+// ===== include/utils/bit_writer.hpp =====
+#pragma once
+
+#include <cstdint>
+
+class BitWriter {
+public:
+  BitWriter() : start_(nullptr), current_(nullptr), capacity_(0) {}
+
+  BitWriter(uint8_t* buffer, uint32_t capacity = 0)
+    : start_(buffer),
+      current_(buffer),
+      capacity_(capacity) {
+  }
+
+  // Write a single bit.
+  void writeBit(int v);
+
+  // Write a number of bits.
+  void writeBits(int v, int count);
+
+  int finish();
+
+  void update_ptr(uint8_t* new_ptr, uint32_t new_capacity = 0) {
+    current_ = new_ptr + (current_ - start_);
+    start_ = new_ptr;
+    capacity_ = new_capacity;
+  }
+
+private:
+  // Write accumulated bits to buffer.
+  void flush();
+
+  uint8_t* start_;
+  uint8_t* current_;
+  uint32_t capacity_;
+  uint32_t bits_ = 0;
+  int position_ = 0;
+  int bytes_written_ = 0;
+};
+// ===== include/utils/elias_fano_coder.hpp =====
+#pragma once
+
+#include "bit_vector.hpp"
+#include "phrase_types.hpp"
+
+class EliasFanoCoder {
+public:
+    void build(PhraseVector& phrases, int n);
+
+    BitVector& getLengths() {
+        return bucket_lengths;
+    }
+
+    BitVector& getPositions() {
+        return positions;
+    }
+private:
+    BitVector bucket_lengths;
+    BitVector positions;
+};
+// ===== include/utils/phrase_types.hpp =====
+#pragma once
+
+#include "compute_lzend.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+typedef lzend_phrase<char, std::uint64_t, std::uint64_t> Phrase;
+typedef space_efficient_vector<Phrase> PhraseVector;
+
+// ===== include/zstd_block_compressor.hpp =====
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+// Splits a text into fixed-size blocks and compresses each block with zstd.
+namespace zstd_block {
+
+constexpr std::size_t kDefaultBlockSize = 8192;  // 8 KiB
+
+struct Result {
+  // Compressed representation of every block, in order.
+  std::vector<std::vector<uint8_t>> blocks;
+  // Sum of the compressed block sizes, in bytes.
+  std::size_t total_compressed = 0;
+  // Block size that was used.
+  std::size_t block_size = kDefaultBlockSize;
+};
+
+// Compresses `text` block by block.  Each block is compressed independently
+// with zstd (default compression level).  An empty input yields no blocks.
+Result Compress(const std::vector<uint8_t>& text,
+                std::size_t block_size = kDefaultBlockSize);
+
+}  // namespace zstd_block
+// ===== src/base_coder/simple_reader.cpp =====
+#include "simple_coder/simple_reader.hpp"
+
+#include <fstream>
+
+int SimpleReader::read_lzend_phrases(const char* filename, PhraseVector& phrases) {
+  std::ifstream in(filename, std::ios::binary);
+  if (!in) {
+    return -1;
+  }
+  while (true) {
+    Phrase p{};
+    in.read(reinterpret_cast<char*>(&p.m_link), sizeof(std::uint64_t));
+    if (in.eof()) {
+      break;
+    }
+    if (!in) {
+      return -1;
+    }
+    in.read(reinterpret_cast<char*>(&p.m_len), sizeof(std::uint64_t));
+    in.read(&p.m_char, sizeof(char));
+    if (!in) {
+      return -1;
+    }
+    phrases.push_back(p);
+  }
+  return 0;
+}
+
+// ===== src/base_coder/simple_writer.cpp =====
+#include "simple_coder/simple_writer.hpp"
+
+#include <fstream>
+
+int SimpleWriter::write_lzend_phrases(const char* filename, const PhraseVector& phrases) {
+  std::ofstream out(filename, std::ios::binary);
+  if (!out) {
+    return -1;
+  }
+  for (size_t i = 0; i < phrases.size(); ++i) {
+    if (!out.write(reinterpret_cast<const char*>(&phrases[i].m_link), sizeof(std::uint64_t))) {
+      return -1;
+    }
+    if (!out.write(reinterpret_cast<const char*>(&phrases[i].m_len), sizeof(std::uint64_t))) {
+      return -1;
+    }
+    if (!out.write(&phrases[i].m_char, sizeof(char))) {
+      return -1;
+    }
+  }
+  return out ? 0 : -1;
+}
+
+
+// ===== src/base_coder/utils_shim.cpp =====
+#include "utils.hpp"
+#include <cstdlib>
+#include <ctime>
+
+namespace utils {
+
+long double wclock() {
+  return (long double)std::clock() / (long double)CLOCKS_PER_SEC;
+}
+
+void* allocate(const std::uint64_t size) {
+  return std::malloc(size == 0 ? 1 : size);
+}
+
+void* aligned_allocate(const std::uint64_t size, const std::uint64_t) {
+  return std::malloc(size == 0 ? 1 : size);
+}
+
+void deallocate(const void* const ptr) {
+  std::free(const_cast<void*>(ptr));
+}
+
+void aligned_deallocate(const void* const ptr) {
+  std::free(const_cast<void*>(ptr));
+}
+
+}  // namespace utils
+
+// ===== src/huffman_coder/huffman_decoder.cpp =====
+#include "huffman_coder/huffman_decoder.hpp"
+
+void HuffmanDecoder::readTable() {
+  br_.refill();
+  num_symbols_ = br_.readBits(sym_bits_);
+
+  for (int i = 0; i < num_symbols_; ++i) {
+    br_.refill();
+    int symbol = br_.readBits(sym_bits_);
+    int codelen = br_.readBits(4) + 1;
+
+    ++codelen_count_[codelen];
+    symbol_length_[i] = codelen;
+    symbol_[i] = symbol;
+    min_codelen_ = std::min(min_codelen_, codelen);
+    max_codelen_ = std::max(max_codelen_, codelen);
+  }
+
+  // Ensure we catch up to be byte aligned.
+  br_.byteAlign();
+}
+
+uint8_t HuffmanDecoder::decodeOne() {
+  br_.refill();
+  int n = br_.bits() >> (32 - max_codelen_);
+  int len = bits_to_len_[n];
+  br_.readBits(len);
+  return bits_to_sym_[n];
+}
+
+void HuffmanDecoder::assignCodes() {
+  int p = 0;
+  uint8_t* cursym = &symbol_[0];
+  for (int i = min_codelen_; i <= max_codelen_; ++i) {
+    int n = codelen_count_[i];
+    if (n) {
+      int shift = max_codelen_ - i;
+      memset(bits_to_len_ + p, i, n << shift);
+      int m = 1 << shift;
+      do {
+        memset(bits_to_sym_ + p, *cursym++, m);
+        p += m;
+      } while(--n);
+    }
+  }
+}
+// ===== src/huffman_coder/huffman_encoder.cpp =====
+#include "huffman_coder/huffman_encoder.hpp"
+
+#include <algorithm>
+
+void HuffmanEncoder::encode(char symbol) {
+  writer_.writeBits(code_[static_cast<uint8_t>(symbol)], length_[static_cast<uint8_t>(symbol)]);
+}
+
+void HuffmanEncoder::scan(char symbol) {
+  ++nodes_[static_cast<uint8_t>(symbol)].freq;
+}
+
+void HuffmanEncoder::buildTable() {
+  // Coalesce used symbols, and add to heap
+  Node* q[256];
+  int num_symbols = 0;
+  for (int i = 0; i < max_symbols_; ++i) {
+    if (nodes_[i].freq) {
+      nodes_[num_symbols] = nodes_[i];
+      q[num_symbols] = &nodes_[num_symbols];
+      ++num_symbols;
+    }
+  }
+  Comparator c;
+  std::make_heap(&q[0], &q[num_symbols], c);
+
+  // Build Huffman tree
+  for (int i = num_symbols; i > 1; --i) {
+    Node* n1 = q[0];
+    std::pop_heap(&q[0], &q[i], c);
+    Node* n2 = q[0];
+    std::pop_heap(&q[0], &q[i-1], c);
+
+    Node* parent = &nodes_[num_symbols+i];
+    parent->freq = n1->freq + n2->freq;
+    parent->symbol = -1;
+    parent->l = n2;
+    parent->r = n1;
+    q[i-2] = parent;
+    std::push_heap(&q[0], &q[i-1], c);
+  }
+  // Label the distances from the root for the leafs
+  walk(q[0], num_symbols == 1 ? 1 : 0);
+  // Sort leaf nodes into level order.  This is required
+  // for both length limiting and writing the table.
+  std::sort(&nodes_[0], &nodes_[num_symbols],
+            [](const Node& l, const Node& r){return l.freq < r.freq;});
+
+  // limitLength(num_symbols);
+
+  if (write_to_file_) {
+    writeTable(num_symbols);
+  }
+  buildCodes(num_symbols);
+}
+
+void HuffmanEncoder::walk(Node* n, int level) {
+  if (n->symbol != -1) {
+    // NOTE: re-using freq here to mean distance from root.
+    n->freq = level;
+    return;
+  }
+
+  walk(n->l, level + 1);
+  walk(n->r, level + 1);
+}
+
+void HuffmanEncoder::writeTable(int num_symbols) {
+  const int kSymBits = log2(max_symbols_);
+  writer_.writeBits(num_symbols, kSymBits);
+
+  for (int i = 0; i < num_symbols; ++i) {
+    writer_.writeBits(nodes_[i].symbol, kSymBits);
+    writer_.writeBits(nodes_[i].freq - 1, 4); // We are reusing frequesncies to store level
+  }
+
+  // Byte align after the table
+  writer_.finish();
+}
+
+void HuffmanEncoder::buildCodes(int num_symbols) {
+  int code = 0;
+  int last_level = -1;
+  for (int i = 0; i < num_symbols; ++i) {
+    // Build the binary representation.
+    int level = nodes_[i].freq;
+    if (last_level != level) {
+      if (last_level != -1) {
+        ++code;
+        code <<= (level - last_level);
+      }
+      last_level = level;
+    } else {
+      ++code;
+    }
+
+    int symbol = nodes_[i].symbol;
+    length_[symbol] = level;
+    code_[symbol] = code;
+  }
+}
+
+void HuffmanEncoder::limitLength(int num_symbols) {
+  // Limit the maximum code length
+  int k = 0;
+  int maxk = (1 << kMaxHuffCodeLength) - 1;
+  for (int i = num_symbols - 1; i >= 0; --i) {
+    nodes_[i].freq = std::min(nodes_[i].freq, kMaxHuffCodeLength);
+    k += 1 << (kMaxHuffCodeLength - nodes_[i].freq);
+  }
+  for (int i = num_symbols - 1; i >= 0 && k > maxk; --i) {
+    while (nodes_[i].freq < kMaxHuffCodeLength) {
+      ++nodes_[i].freq;
+      k -= 1 << (kMaxHuffCodeLength - nodes_[i].freq);
+    } 
+  }
+  for (int i = 0; i < num_symbols; ++i) {
+    while (k + (1 << (kMaxHuffCodeLength - nodes_[i].freq)) <= maxk) {
+      k += 1 << (kMaxHuffCodeLength - nodes_[i].freq);
+      --nodes_[i].freq;
+    } 
+  } 
+} 
+// ===== src/huffman_coder/huffman_reader.cpp =====
+#include "huffman_coder/huffman_reader.hpp"
+#include "huffman_coder/huffman_decoder.hpp"
+
+#include <fstream>
+#include <vector>
+
+int HuffmanReader::read_lzend_phrases(const char* filename, PhraseVector& phrases) {
+    std::ifstream in(filename, std::ios::binary);
+    if (!in) {
+        return -1;
+    }
+    uint64_t number_of_symbols;
+    in.read(reinterpret_cast<char*>(&number_of_symbols), sizeof(uint64_t));
+    for (int i = 0; i < number_of_symbols; ++i) {
+        phrases.push_back(Phrase{});
+        in.read(reinterpret_cast<char*>(&phrases[i].m_link), sizeof(std::uint64_t));
+        in.read(reinterpret_cast<char*>(&phrases[i].m_len), sizeof(std::uint64_t));
+    }
+
+    int phrase_pos = 0;
+    std::vector<uint8_t> buf(512 * 1024); // 512K chunk to decode (256K decoded + spare 256K)
+    while (!in.eof()) {
+        in.read(reinterpret_cast<char*>(buf.data()), buf.size());
+        HuffmanDecoder decoder(buf.data(), buf.data() + buf.size());
+        decoder.readTable();
+        decoder.assignCodes();
+        for (int i = 0; i < decoder.length(); ++i) {
+            phrases[phrase_pos].m_char = decoder.decodeOne();
+            ++phrase_pos;
+        }
+    }
+    return 0;
+}
+// ===== src/huffman_coder/huffman_shaped_wavelet_tree.cpp =====
+#include "huffman_coder/huffman_shaped_wavelet_tree.hpp"
+#include "huffman_coder/huffman_encoder.hpp"
+
+#include <algorithm>
+#include <iostream>
+#include <vector>
+
+void HuffmanShapedWaveletTree::build(PhraseVector& phrases, PhraseExtractor extractor) {
+    int n = phrases.size();
+    HuffmanEncoder encoder(nullptr);
+    
+    std::vector<std::vector<uint8_t>> extracted_data;
+    extracted_data.reserve(n);
+    
+    for (int i = 0; i < n; ++i) {
+        std::vector<uint8_t> bytes;
+        if (extractor) {
+            bytes = extractor(phrases[i]);
+        } else {
+            bytes = {static_cast<uint8_t>(phrases[i].m_char)};
+        }
+        extracted_data.push_back(bytes);
+        for (uint8_t b : bytes) {
+            encoder.scan(static_cast<char>(b));
+        }
+    }
+    encoder.buildTable();
+    const uint64_t* codes = encoder.getCodes();
+    const uint8_t* lengths = encoder.getLengths();
+
+    for (int i = 0; i < 256; ++i) {
+        code_[i] = codes[i];
+        length_[i] = lengths[i];
+    }
+    
+    std::vector<InBetweenWaveletNode> internal_nodes;
+    internal_nodes.push_back(InBetweenWaveletNode{0, 0, SimpleBitVector(1), 0});
+    for (int i = 0; i < n; ++i) {
+        for (uint8_t b : extracted_data[i]) {
+            build_symb(static_cast<char>(b), codes[b], lengths[b], internal_nodes);
+        }
+    }
+    for (int i = 0; i < internal_nodes.size(); ++i) {
+        internal_nodes[i].index.finish();
+        nodes_.emplace_back(convert(std::move(internal_nodes[i])));
+    }
+}
+
+void HuffmanShapedWaveletTree::build_symb(char s, uint64_t code, uint8_t length, std::vector<InBetweenWaveletNode>& internal_nodes) {
+    int current_node = 0;
+    for (int i = 0; i < length; ++i) {
+        uint8_t bit = (code >> (length - i - 1)) % 2;
+        if (internal_nodes[current_node].l == 0) {
+            internal_nodes.push_back(InBetweenWaveletNode{0, 0, SimpleBitVector(1), 0});
+            internal_nodes.push_back(InBetweenWaveletNode{0, 0, SimpleBitVector(1), 0});
+            internal_nodes[current_node].l = internal_nodes.size() - 2;
+            internal_nodes[current_node].r = internal_nodes.size() - 1;
+        }
+        int next_node = internal_nodes[current_node].l;
+        if (bit == 1) {
+            next_node = internal_nodes[current_node].r;
+        }
+        internal_nodes[current_node].index.write(bit, 1);
+        current_node = next_node;
+    }
+    internal_nodes[current_node].symb = s;
+}
+
+uint32_t HuffmanShapedWaveletTree::rank(char c, uint32_t pos) const {
+    uint8_t len = length_[static_cast<unsigned char>(c)];
+    if (len == 0) return 0;
+    
+    uint64_t code = code_[static_cast<unsigned char>(c)];
+    int current_node = 0;
+    uint32_t r = 0;
+    
+    for (int i = 0; i < len; ++i) {
+        uint8_t bit = (code >> (len - i - 1)) & 1;
+        const WaveletNode& node = nodes_[current_node];
+        r = node.index.rank(pos + 1, bit);
+        if (r == 0) return 0;
+        pos = r - 1;
+        current_node = (bit == 0) ? node.l : node.r;
+    }
+    return r;
+}
+// ===== src/huffman_coder/huffman_writer.cpp =====
+#include "huffman_coder/huffman_writer.hpp"
+#include "huffman_coder/huffman_encoder.hpp"
+
+#include <fstream>
+
+int HuffmanWriter::write_lzend_phrases(const char* filename, const PhraseVector& phrases) {
+    std::ofstream out(filename, std::ios::binary);
+    if (!out) {
+        return -1;
+    }
+    uint64_t phrases_size = phrases.size();
+    out.write(reinterpret_cast<const char*>(&phrases_size), sizeof(std::uint64_t));
+    for (size_t i = 0; i < phrases.size(); ++i) {
+        if (!out.write(reinterpret_cast<const char*>(&phrases[i].m_link), sizeof(std::uint64_t))) {
+            return -1;
+        }
+        if (!out.write(reinterpret_cast<const char*>(&phrases[i].m_len), sizeof(std::uint64_t))) {
+            return -1;
+        }
+    }
+    int chunk_size = 256 * 1024;
+    std::vector<uint8_t> buf(chunk_size * 2); // 256K chunk to encode
+    for (size_t i = 0; i < phrases.size(); i+=chunk_size) {
+        HuffmanEncoder encoder(buf.data());
+        for (int j = 0; j < chunk_size; ++j) {
+            if (i + j < phrases.size()) {
+                encoder.scan(phrases[i + j].m_char);
+            }
+        }
+        encoder.buildTable();
+        for (int j = 0; j < chunk_size; ++j) {
+            if (i + j < phrases.size()) {
+                encoder.encode(phrases[i + j].m_char);
+            }
+        }
+        int bytes_written = encoder.finish();
+        if (!out.write(reinterpret_cast<const char*>(buf.data()), bytes_written)) {
+            return -1;
+        }
+    }
+    return out ? 0 : -1;
+}
+
+// ===== src/utils/bit_reader.cpp =====
+#include "utils/bit_reader.hpp"
+
+int BitReader::readBit() {
+  int r = bits_ >> 31;
+  bits_ <<= 1;
+  ++position_;
+  if (position_ == 24) {
+    refill();
+  }
+  return r;
+}
+
+int BitReader::readBits(int count) {
+  if (count + position_ <= 24) {
+    int r = bits_ >> (32 - count);
+    bits_ <<= count;
+    position_ += count;
+    return r;  
+  }
+  int first_chunk = count + position_ - 24;
+  int res1 = readBits(first_chunk);
+  refill();
+  int res2 = readBits(count - first_chunk);
+  return (res1 << (count - first_chunk)) + res2;
+}
+
+void BitReader::byteAlign() {
+  int chunk = (8 - position_ % 8) % 8;
+  readBits(chunk);
+}
+
+void BitReader::refill() {
+  while (position_ >= 0) {
+    bits_ |= (current_ < end_ ? *current_ : 0) << position_;
+    position_ -= 8;
+    ++current_;
+  }
+}
+
+// ===== src/utils/bit_vector.cpp =====
+#include "utils/bit_vector.hpp"
+
+#include <cmath>
+#include <iostream>
+
+BitVector::BitVector(SimpleBitVector&& data) : bv(data.getSize()), data_(data.getSize()),
+    block_size_(1), superblock_size_(1) {
+    int size = data.getSize();
+    
+    // Number of elements
+    bv.write(size, 64); 
+    if (size == 0) {
+        bv.finish();
+        data_.finish();
+        return;
+    }
+
+    int log = log2(size) + 1;
+    block_size_ = log / 2;
+    superblock_size_ = log * log / 2;
+    if (block_size_ < 1) block_size_ = 1;
+    if (superblock_size_ < block_size_) superblock_size_ = block_size_;
+
+    // Cumulative prefix counts.  superblocks[sb] holds the number of set bits
+    // before superblock sb; blocks[mb] holds the number of set bits before block
+    // mb relative to the start of its superblock.  The position counters reset at
+    // every boundary, while the running totals accumulate.
+    superblocks.reserve((size + superblock_size_ - 1) / superblock_size_ + 1);
+    blocks.reserve((size + block_size_ - 1) / block_size_ + 1);
+    superblocks.push_back(0);
+    blocks.push_back(0);
+
+    int global_ones = 0;
+    for (int idx = 0; idx < size; ++idx) {
+        if (idx != 0 && idx % superblock_size_ == 0) {
+            superblocks.push_back(global_ones);
+        }
+        if (idx != 0 && idx % block_size_ == 0) {
+            blocks.push_back(global_ones - superblocks[idx / superblock_size_]);
+        }
+        global_ones += (data.get_byte(idx / 8) >> (7 - idx % 8)) % 2;
+    }
+    if (size % superblock_size_ == 0) {
+        superblocks.push_back(global_ones);
+    }
+    if (size % block_size_ == 0) {
+        blocks.push_back(global_ones - superblocks[size / superblock_size_]);
+    }
+
+    // Original data
+    int byte_cnt = 0;
+    for (int i = 0; i < size; i += 8) {
+        int chunk = (i + 8 > size) ? size - i : 8;
+        uint8_t byte = data.get_byte(byte_cnt);
+        if (chunk < 8) byte >>= (8 - chunk);
+        data_.write(byte, chunk);
+        byte_cnt++;
+    }
+    bv.finish();
+    data_.finish();
+}
+
+int BitVector::rank(int i, int bit) const {
+    int size = (int)data_.getSize();
+    if (i > size) i = size;
+    if (i <= 0) return 0;
+    int byte = i / 8;
+    int in_byte_shift = i % 8;
+    int in_block_shift = i % block_size_;
+    int sb = i / superblock_size_;
+    int mb = i / block_size_;
+    int mask = (1 << in_block_shift) - 1;
+    int double_byte = (data_.get_byte(byte) << 8) + data_.get_byte(byte + 1);
+    int shift = 16 - in_byte_shift - block_size_ + 1;
+    int chunk = (double_byte >> shift) & mask;
+    int ans = superblocks[sb] + blocks[mb] + __builtin_popcount(chunk);
+    if (bit == 0) {
+        return i - ans;
+    }
+    return ans;
+}
+// ===== src/utils/bit_writer.cpp =====
+#include "utils/bit_writer.hpp"
+
+#include <algorithm>
+
+void BitWriter::writeBit(int v) {
+  bits_ = (bits_ << 1) | v;
+  ++position_;
+  if (position_ >= 8) {
+    flush();
+  }
+}
+
+void BitWriter::writeBits(int v, int count) {
+  if (count <= 0) return;
+  v &= (count >= 32) ? 0xFFFFFFFFu : ((1u << count) - 1u);
+  while (count > 0) {
+    int chunk = std::min(count, 8);
+    bits_ = (bits_ << chunk) | ((v >> (count - chunk)) & ((1 << chunk) - 1));
+    position_ += chunk;
+    count -= chunk;
+    if (position_ >= 8) {
+      flush();
+    }
+  }
+}
+
+void BitWriter::flush() {
+  while (position_ >= 8) {
+    position_ -= 8;
+    if (capacity_ > 0 && bytes_written_ >= capacity_) {
+      break;
+    }
+    *current_ = (bits_ >> position_) & 0xFF;
+    ++current_;
+    ++bytes_written_;
+  }
+}
+
+int BitWriter::finish() {
+  flush();
+  if (position_ > 0) {
+    int chunk = 8 - position_ % 8;
+    writeBits(0, chunk);
+  }
+  return bytes_written_;
+}
+// ===== src/utils/elias_fano_coder.cpp =====
+#include "utils/elias_fano_coder.hpp"
+
+#include <cmath>
+
+void EliasFanoCoder::build(PhraseVector& phrases, int n) {
+    int z = phrases.size();
+    int block_size = n / z;
+    int blocks_cnt = (n + block_size - 1) / block_size;
+    int cur_phrase = 0;
+    int len_pref = 0;
+    int max_len = block_size;
+
+    int position_code_len = log2(block_size);
+
+    SimpleBitVector positions_holder(1);
+    SimpleBitVector lengths_holder(1);
+
+    for (int i = 0; i < blocks_cnt; ++i) {
+        int block_phrases_cnt = 0;
+        while (cur_phrase < z && phrases[cur_phrase].m_len + 1 + len_pref < max_len) {
+            max_len += phrases[cur_phrase].m_len + 1;
+            positions_holder.write(block_phrases_cnt, position_code_len);
+            block_phrases_cnt++;
+            cur_phrase++;
+        }
+        lengths_holder.write((1 << (block_phrases_cnt + 1)) - 2, block_phrases_cnt + 1);
+        max_len += blocks_cnt;
+    }
+}
+// ===== src/zstd_block_compressor.cpp =====
+#include "zstd_block_compressor.hpp"
+
+#include <algorithm>
+
+#include "zstd.h"
+
+namespace zstd_block {
+
+Result Compress(const std::vector<uint8_t>& text, std::size_t block_size) {
+  if (block_size == 0) block_size = kDefaultBlockSize;
+
+  Result result;
+  result.block_size = block_size;
+
+  const std::size_t n = text.size();
+  std::size_t offset = 0;
+  while (offset < n) {
+    const std::size_t chunk = std::min(block_size, n - offset);
+    const uint8_t* src = text.data() + offset;
+
+    const std::size_t bound = ZSTD_compressBound(chunk);
+    std::vector<uint8_t> dst(bound);
+    const std::size_t csize = ZSTD_compress(
+        dst.data(), dst.size(), src, chunk, ZSTD_CLEVEL_DEFAULT);
+    if (ZSTD_isError(csize)) {
+      // On error, store an empty block and keep going.
+      dst.clear();
+      result.blocks.push_back(std::move(dst));
+      offset += chunk;
+      continue;
+    }
+
+    dst.resize(csize);
+    result.total_compressed += csize;
+    result.blocks.push_back(std::move(dst));
+    offset += chunk;
+  }
+
+  return result;
+}
+
+}  // namespace zstd_block
+// ===== tests/test_bit_vector.cpp =====
+#include <gtest/gtest.h>
+
+#include "utils/bit_vector.hpp"
+#include <iostream>
+
+TEST(BitVectorTest, RankSelect) {
+  SimpleBitVector sbv(64);
+  for (int i = 0; i < 64; i++) { 
+    sbv.write(1, 1);
+    sbv.write(0, 1);
+  };
+  sbv.finish();
+  BitVector bv(std::move(sbv));
+  EXPECT_EQ(bv.rank(4, 1), 2);
+  EXPECT_EQ(bv.rank(4, 0), 2);
+  // EXPECT_EQ(bv.select(2, 1), 2);
+}
+
+// ===== tests/test_elias_fano.cpp =====
+#include <gtest/gtest.h>
+
+#include "utils/elias_fano_coder.hpp"
+#include "utils/phrase_types.hpp"
+
+#include "compute_lzend.hpp"
+
+#include <cstring>
+
+// Build an LZ-End parsing using the external toolkit (compute_lzend),
+// then convert the uint8_t phrase type into the project's PhraseVector.
+static PhraseVector BuildParsing(const std::uint8_t* text, std::uint64_t len) {
+  typedef lzend_phrase<std::uint8_t, std::uint64_t, std::uint64_t> U8Phrase;
+  typedef space_efficient_vector<U8Phrase> U8Vector;
+
+  U8Vector parsing;
+  compute_lzend<std::uint8_t, std::uint64_t>(
+      const_cast<std::uint8_t*>(text), len, &parsing);
+
+  PhraseVector out;
+  for (std::uint64_t i = 0; i < parsing.size(); ++i) {
+    Phrase p;
+    p.m_char = static_cast<char>(parsing[i].m_char);
+    p.m_link = parsing[i].m_link;
+    p.m_len = parsing[i].m_len;
+    out.push_back(p);
+  }
+  return out;
+}
+
+TEST(EliasFanoTest, BuildConstantText) {
+  std::uint64_t len = 100;
+  std::uint8_t* text = new std::uint8_t[len];
+  std::memset(text, 'a', len);
+  PhraseVector parsing = BuildParsing(text, len);
+  delete[] text;
+
+  EliasFanoCoder coder;
+  EXPECT_NO_THROW(coder.build(parsing, len));
+}
+
+TEST(EliasFanoTest, BuildTwoCharText) {
+  std::uint64_t len = 50;
+  std::uint8_t* text = new std::uint8_t[len];
+  for (std::uint64_t i = 0; i < len; ++i) text[i] = (i % 2 == 0) ? 'a' : 'b';
+  PhraseVector parsing = BuildParsing(text, len);
+  delete[] text;
+
+  EliasFanoCoder coder;
+  EXPECT_NO_THROW(coder.build(parsing, len));
+}
+
+TEST(EliasFanoTest, BuildRepeatedPattern) {
+  const char* pattern = "abcabc";
+  std::uint64_t pat_len = std::strlen(pattern);
+  std::uint64_t len = 1000;
+  std::uint8_t* text = new std::uint8_t[len];
+  for (std::uint64_t i = 0; i < len; ++i) text[i] = pattern[i % pat_len];
+  PhraseVector parsing = BuildParsing(text, len);
+  delete[] text;
+
+  EliasFanoCoder coder;
+  EXPECT_NO_THROW(coder.build(parsing, len));
+}
+
+TEST(EliasFanoTest, BuildSingleCharText) {
+  std::uint64_t len = 1;
+  std::uint8_t text[] = {'a'};
+  PhraseVector parsing = BuildParsing(text, len);
+
+  EliasFanoCoder coder;
+  EXPECT_NO_THROW(coder.build(parsing, len));
+}
+
+TEST(EliasFanoTest, GettersReturnAfterBuild) {
+  std::uint64_t len = 200;
+  std::uint8_t* text = new std::uint8_t[len];
+  std::memset(text, 'a', len);
+  PhraseVector parsing = BuildParsing(text, len);
+  delete[] text;
+
+  EliasFanoCoder coder;
+  coder.build(parsing, len);
+  BitVector& lengths = coder.getLengths();
+  BitVector& positions = coder.getPositions();
+  (void)lengths;
+  (void)positions;
+}
+
+TEST(EliasFanoTest, BuildRandomishText) {
+  std::uint64_t len = 300;
+  std::uint8_t* text = new std::uint8_t[len];
+  for (std::uint64_t i = 0; i < len; ++i) {
+    text[i] = 'a' + (i * 7 + 3) % 5;
+  }
+  PhraseVector parsing = BuildParsing(text, len);
+  delete[] text;
+
+  EliasFanoCoder coder;
+  EXPECT_NO_THROW(coder.build(parsing, len));
+}
+// ===== tests/test_huffman_wavelet_tree.cpp =====
+#include <gtest/gtest.h>
+
+#include "huffman_coder/huffman_shaped_wavelet_tree.hpp"
+#include "utils/phrase_types.hpp"
+
+#include <cstdint>
+#include <vector>
+#include <functional>
+
+static PhraseVector MakePhrases(const std::vector<std::pair<char, std::uint64_t>>& specs) {
+  PhraseVector phrases;
+  for (auto& s : specs) {
+    Phrase p{};
+    p.m_char = s.first;
+    p.m_link = s.second;
+    p.m_len = s.second + 1;
+    phrases.push_back(p);
+  }
+  return phrases;
+}
+
+TEST(HuffmanShapedWaveletTreeTest, BuildSingleSymbol) {
+  auto phrases = MakePhrases({{'a', 0}, {'a', 1}, {'a', 2}});
+  HuffmanShapedWaveletTree tree;
+  EXPECT_NO_THROW(tree.build(phrases));
+  auto& nodes = tree.getTree();
+  EXPECT_GE(nodes.size(), 1u);
+}
+
+TEST(HuffmanShapedWaveletTreeTest, BuildTwoSymbols) {
+  auto phrases = MakePhrases({{'a', 0}, {'b', 1}, {'a', 2}, {'b', 3}});
+  HuffmanShapedWaveletTree tree;
+  EXPECT_NO_THROW(tree.build(phrases));
+  auto& nodes = tree.getTree();
+  EXPECT_GE(nodes.size(), 1u);
+}
+
+TEST(HuffmanShapedWaveletTreeTest, BuildManySymbols) {
+  std::vector<std::pair<char, std::uint64_t>> specs;
+  for (int i = 0; i < 10; ++i) {
+    specs.push_back({static_cast<char>('a' + i), static_cast<std::uint64_t>(i)});
+  }
+  auto phrases = MakePhrases(specs);
+  HuffmanShapedWaveletTree tree;
+  EXPECT_NO_THROW(tree.build(phrases));
+  auto& nodes = tree.getTree();
+  EXPECT_GE(nodes.size(), 1u);
+}
+
+TEST(HuffmanShapedWaveletTreeTest, RootNodeHasChildren) {
+  auto phrases = MakePhrases({{'a', 0}, {'b', 1}, {'c', 2}});
+  HuffmanShapedWaveletTree tree;
+  tree.build(phrases);
+  auto& nodes = tree.getTree();
+  EXPECT_GE(nodes.size(), 1u);
+  EXPECT_NE(nodes[0].l, static_cast<uint32_t>(-1));
+  EXPECT_NE(nodes[0].r, static_cast<uint32_t>(-1));
+}
+
+TEST(HuffmanShapedWaveletTreeTest, SymbolsStoredAtLeaves) {
+  auto phrases = MakePhrases({{'a', 0}, {'b', 1}, {'c', 2}});
+  HuffmanShapedWaveletTree tree;
+  tree.build(phrases);
+  auto& nodes = tree.getTree();
+  int symb_count = 0;
+  for (auto& n : nodes) {
+    if (n.symb != 0) ++symb_count;
+  }
+  EXPECT_EQ(symb_count, 3);
+}
+
+TEST(HuffmanShapedWaveletTreeTest, BuildRepeatedPhrases) {
+  std::vector<std::pair<char, std::uint64_t>> specs;
+  for (int i = 0; i < 100; ++i) {
+    specs.push_back({static_cast<char>('a' + (i % 5)), static_cast<std::uint64_t>(i)});
+  }
+  auto phrases = MakePhrases(specs);
+  HuffmanShapedWaveletTree tree;
+  EXPECT_NO_THROW(tree.build(phrases));
+  auto& nodes = tree.getTree();
+  EXPECT_GE(nodes.size(), 1u);
+}
+
+TEST(HuffmanShapedWaveletTreeTest, GettersReturnReference) {
+  auto phrases = MakePhrases({{'a', 0}, {'b', 1}});
+  HuffmanShapedWaveletTree tree;
+  tree.build(phrases);
+  std::vector<WaveletNode>& nodes = tree.getTree();
+  EXPECT_GE(nodes.size(), 1u);
+}
+
+TEST(HuffmanShapedWaveletTreeTest, BuildWithExtractorReturnsChar) {
+  auto phrases = MakePhrases({{'a', 10}, {'b', 20}, {'c', 30}});
+  HuffmanShapedWaveletTree tree;
+  
+  std::vector<uint8_t> extracted_bytes;
+  tree.build(phrases, [&extracted_bytes](const Phrase& p) {
+    std::vector<uint8_t> result = {static_cast<uint8_t>(p.m_char)};
+    extracted_bytes.insert(extracted_bytes.end(), result.begin(), result.end());
+    return result;
+  });
+  
+  ASSERT_EQ(extracted_bytes.size(), 3u);
+  EXPECT_EQ(extracted_bytes[0], 'a');
+  EXPECT_EQ(extracted_bytes[1], 'b');
+  EXPECT_EQ(extracted_bytes[2], 'c');
+}
+
+TEST(HuffmanShapedWaveletTreeTest, BuildWithExtractorReturnsLinkAsBytes) {
+  auto phrases = MakePhrases({{'a', 10}, {'b', 20}, {'c', 30}});
+  HuffmanShapedWaveletTree tree;
+  
+  std::vector<uint8_t> extracted_bytes;
+  tree.build(phrases, [&extracted_bytes](const Phrase& p) {
+    std::vector<uint8_t> result;
+    result.push_back(static_cast<uint8_t>(p.m_link & 0xFF));
+    result.push_back(static_cast<uint8_t>((p.m_link >> 8) & 0xFF));
+    extracted_bytes.insert(extracted_bytes.end(), result.begin(), result.end());
+    return result;
+  });
+  
+  ASSERT_EQ(extracted_bytes.size(), 6u);
+  EXPECT_EQ(extracted_bytes[0], 10u);
+  EXPECT_EQ(extracted_bytes[1], 0u);
+  EXPECT_EQ(extracted_bytes[2], 20u);
+  EXPECT_EQ(extracted_bytes[3], 0u);
+  EXPECT_EQ(extracted_bytes[4], 30u);
+  EXPECT_EQ(extracted_bytes[5], 0u);
+}
+
+TEST(HuffmanShapedWaveletTreeTest, BuildWithExtractorReturnsLenAsBytes) {
+  auto phrases = MakePhrases({{'a', 5}, {'b', 10}, {'c', 15}});
+  HuffmanShapedWaveletTree tree;
+  
+  std::vector<uint8_t> extracted_bytes;
+  tree.build(phrases, [&extracted_bytes](const Phrase& p) {
+    std::vector<uint8_t> result;
+    result.push_back(static_cast<uint8_t>(p.m_len & 0xFF));
+    result.push_back(static_cast<uint8_t>((p.m_len >> 8) & 0xFF));
+    extracted_bytes.insert(extracted_bytes.end(), result.begin(), result.end());
+    return result;
+  });
+  
+  ASSERT_EQ(extracted_bytes.size(), 6u);
+  EXPECT_EQ(extracted_bytes[0], 6u);
+  EXPECT_EQ(extracted_bytes[1], 0u);
+  EXPECT_EQ(extracted_bytes[2], 11u);
+  EXPECT_EQ(extracted_bytes[3], 0u);
+  EXPECT_EQ(extracted_bytes[4], 16u);
+  EXPECT_EQ(extracted_bytes[5], 0u);
+}
+
+TEST(HuffmanShapedWaveletTreeTest, BuildWithExtractorMultipleBytesPerPhrase) {
+  auto phrases = MakePhrases({{'x', 100}, {'y', 200}});
+  HuffmanShapedWaveletTree tree;
+  
+  std::vector<uint8_t> extracted_bytes;
+  tree.build(phrases, [&extracted_bytes](const Phrase& p) {
+    std::vector<uint8_t> result;
+    result.push_back(static_cast<uint8_t>(p.m_char));
+    result.push_back(static_cast<uint8_t>(p.m_link & 0xFF));
+    result.push_back(static_cast<uint8_t>((p.m_link >> 8) & 0xFF));
+    extracted_bytes.insert(extracted_bytes.end(), result.begin(), result.end());
+    return result;
+  });
+  
+  ASSERT_EQ(extracted_bytes.size(), 6u);
+  EXPECT_EQ(extracted_bytes[0], 'x');
+  EXPECT_EQ(extracted_bytes[1], 100u);
+  EXPECT_EQ(extracted_bytes[2], 0u);
+  EXPECT_EQ(extracted_bytes[3], 'y');
+  EXPECT_EQ(extracted_bytes[4], 200u);
+  EXPECT_EQ(extracted_bytes[5], 0u);
+}
+
+TEST(HuffmanShapedWaveletTreeTest, BuildWithoutExtractorStillWorks) {
+  auto phrases = MakePhrases({{'a', 0}, {'b', 1}, {'c', 2}});
+  HuffmanShapedWaveletTree tree;
+  
+  EXPECT_NO_THROW(tree.build(phrases));
+  auto& nodes = tree.getTree();
+  EXPECT_GE(nodes.size(), 1u);
+}
+
+TEST(HuffmanShapedWaveletTreeTest, RankSingleSymbol) {
+  auto phrases = MakePhrases({{'a', 0}, {'a', 1}, {'a', 2}, {'a', 3}, {'a', 4}});
+  HuffmanShapedWaveletTree tree;
+  tree.build(phrases);
+  EXPECT_EQ(tree.rank('a', 0), 1u);
+  EXPECT_EQ(tree.rank('a', 1), 2u);
+  EXPECT_EQ(tree.rank('a', 2), 3u);
+  EXPECT_EQ(tree.rank('a', 3), 4u);
+  EXPECT_EQ(tree.rank('a', 4), 5u);
+  EXPECT_EQ(tree.rank('a', 10), 5u);
+}
+
+TEST(HuffmanShapedWaveletTreeTest, RankTwoSymbols) {
+  auto phrases = MakePhrases({{'a', 0}, {'b', 1}, {'a', 2}, {'b', 3}, {'a', 4}});
+  HuffmanShapedWaveletTree tree;
+  tree.build(phrases);
+  EXPECT_EQ(tree.rank('a', 0), 1u);
+  EXPECT_EQ(tree.rank('a', 1), 1u);
+  EXPECT_EQ(tree.rank('a', 2), 2u);
+  EXPECT_EQ(tree.rank('a', 3), 2u);
+  EXPECT_EQ(tree.rank('a', 4), 3u);
+  EXPECT_EQ(tree.rank('b', 0), 0u);
+  EXPECT_EQ(tree.rank('b', 1), 1u);
+  EXPECT_EQ(tree.rank('b', 2), 1u);
+  EXPECT_EQ(tree.rank('b', 3), 2u);
+  EXPECT_EQ(tree.rank('b', 4), 2u);
+}
+
+TEST(HuffmanShapedWaveletTreeTest, RankThreeSymbols) {
+  auto phrases = MakePhrases({{'a', 0}, {'b', 1}, {'c', 2}, {'a', 3}, {'b', 4}, {'c', 5}});
+  HuffmanShapedWaveletTree tree;
+  tree.build(phrases);
+  EXPECT_EQ(tree.rank('a', 0), 1u);
+  EXPECT_EQ(tree.rank('a', 1), 1u);
+  EXPECT_EQ(tree.rank('a', 2), 1u);
+  EXPECT_EQ(tree.rank('a', 3), 2u);
+  EXPECT_EQ(tree.rank('b', 0), 0u);
+  EXPECT_EQ(tree.rank('b', 1), 1u);
+  EXPECT_EQ(tree.rank('b', 2), 1u);
+  EXPECT_EQ(tree.rank('b', 3), 1u);
+  EXPECT_EQ(tree.rank('b', 4), 2u);
+  EXPECT_EQ(tree.rank('c', 0), 0u);
+  EXPECT_EQ(tree.rank('c', 1), 0u);
+  EXPECT_EQ(tree.rank('c', 2), 1u);
+  EXPECT_EQ(tree.rank('c', 3), 1u);
+  EXPECT_EQ(tree.rank('c', 4), 1u);
+  EXPECT_EQ(tree.rank('c', 5), 2u);
+}
+
+TEST(HuffmanShapedWaveletTreeTest, RankUnknownSymbol) {
+  auto phrases = MakePhrases({{'a', 0}, {'b', 1}});
+  HuffmanShapedWaveletTree tree;
+  tree.build(phrases);
+  EXPECT_EQ(tree.rank('c', 0), 0u);
+  EXPECT_EQ(tree.rank('z', 10), 0u);
+}
+
+TEST(HuffmanShapedWaveletTreeTest, RankPositionOutOfBounds) {
+  auto phrases = MakePhrases({{'a', 0}, {'a', 1}, {'a', 2}});
+  HuffmanShapedWaveletTree tree;
+  tree.build(phrases);
+  EXPECT_EQ(tree.rank('a', 2), 3u);
+  EXPECT_EQ(tree.rank('a', 100), 3u);
+}
+// ===== tests/test_writer.cpp =====
+#include <gtest/gtest.h>
+
+#include "base_coder/base_reader.hpp"
+#include "base_coder/base_writer.hpp"
+#include "huffman_coder/huffman_reader.hpp"
+#include "huffman_coder/huffman_writer.hpp"
+#include "simple_coder/simple_reader.hpp"
+#include "simple_coder/simple_writer.hpp"
+#include "utils/phrase_types.hpp"
+
+#include <cstdio>
+#include <vector>
+
+static void RunRoundTrip(BaseWriter* w, BaseReader* r, const char* filename) {
+  PhraseVector v;
+  for (char c = 'a'; c <= 'c'; ++c) {
+    Phrase p{};
+    p.m_char = c;
+    p.m_link = c - 'a';
+    p.m_len = c - 'a' + 1;
+    v.push_back(p);
+  }
+  ASSERT_EQ(w->write_lzend_phrases(filename, v), 0);
+  PhraseVector read;
+  ASSERT_EQ(r->read_lzend_phrases(filename, read), 0);
+  ASSERT_EQ(read.size(), v.size());
+  for (size_t i = 0; i < v.size(); ++i) {
+    EXPECT_EQ(read[i].m_char, v[i].m_char);
+    EXPECT_EQ(read[i].m_link, v[i].m_link);
+    EXPECT_EQ(read[i].m_len, v[i].m_len);
+  }
+  std::remove(filename);
+}
+
+TEST(SimpleCoderTest, RoundTrip) {
+  SimpleWriter w;
+  SimpleReader r;
+  RunRoundTrip(&w, &r, "simple_out.bin");
+}
+
+TEST(HuffmanCoderTest, RoundTrip) {
+  HuffmanWriter w;
+  HuffmanReader r;
+  RunRoundTrip(&w, &r, "huff_out.bin");
+}
+
+// ===== benchmarks/memory_benchmark.cpp =====
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <new>
+#include <string>
+#include <vector>
+
+#include "compute_lzend.hpp"
+#include "huffman_coder/huffman_shaped_wavelet_tree.hpp"
+#include "utils/elias_fano_coder.hpp"
+#include "utils/phrase_types.hpp"
+#include "zstd_block_compressor.hpp"
+
+// ---------------------------------------------------------------------------
+// Allocation accounting.
+//
+// Global operator new/delete are replaced with a wrapper that stores the
+// requested size and the original malloc pointer in a small header placed
+// immediately before the (16-byte aligned) block returned to the caller.
+// While g_counting is true the outstanding byte total (g_outstanding) and its
+// peak (g_peak) are tracked, so the benchmark can report the real memory
+// retained by the encoded structures regardless of their internal layout.
+// ---------------------------------------------------------------------------
+namespace {
+
+constexpr std::size_t kAlign = alignof(std::max_align_t);
+constexpr std::size_t kHeader = 2 * sizeof(void*);
+
+bool g_counting = false;
+std::size_t g_outstanding = 0;
+std::size_t g_peak = 0;
+
+void* AccountedAlloc(std::size_t size) {
+  std::size_t total = size + kHeader + kAlign;
+  unsigned char* raw = static_cast<unsigned char*>(std::malloc(total));
+  if (!raw) throw std::bad_alloc();
+  std::uintptr_t start = reinterpret_cast<std::uintptr_t>(raw) + kHeader;
+  std::uintptr_t aligned =
+      (start + kAlign - 1) & ~static_cast<std::uintptr_t>(kAlign - 1);
+  *reinterpret_cast<void**>(aligned - sizeof(void*)) = raw;
+  *reinterpret_cast<std::size_t*>(aligned - kHeader) = size;
+  if (g_counting) {
+    g_outstanding += size;
+    if (g_outstanding > g_peak) g_peak = g_outstanding;
+  }
+  return reinterpret_cast<void*>(aligned);
+}
+
+void AccountedFree(void* ptr) noexcept {
+  if (!ptr) return;
+  std::uintptr_t a = reinterpret_cast<std::uintptr_t>(ptr);
+  void* raw = *reinterpret_cast<void**>(a - sizeof(void*));
+  std::size_t size = *reinterpret_cast<std::size_t*>(a - kHeader);
+  if (g_counting) g_outstanding -= size;
+  std::free(raw);
+}
+
+}  // namespace
+
+void* operator new(std::size_t s) { return AccountedAlloc(s); }
+void* operator new[](std::size_t s) { return AccountedAlloc(s); }
+void operator delete(void* p) noexcept { AccountedFree(p); }
+void operator delete[](void* p) noexcept { AccountedFree(p); }
+void operator delete(void* p, std::size_t) noexcept { AccountedFree(p); }
+void operator delete[](void* p, std::size_t) noexcept { AccountedFree(p); }
+
+namespace {
+
+// ------------------------- text generators ---------------------------------
+
+struct Rng {
+  std::uint64_t state;
+  std::uint64_t Next() {
+    state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+    return state >> 33;
+  }
+};
+
+// Random printable ASCII text (letters, digits, spaces, punctuation).
+std::vector<std::uint8_t> RandomText(std::size_t len, std::uint64_t seed) {
+  static const char kAlphabet[] =
+      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 "
+      ".,;:!?()-";
+  const std::size_t n = sizeof(kAlphabet) - 1;
+  Rng rng{seed};
+  std::vector<std::uint8_t> text(len);
+  for (std::size_t i = 0; i < len; ++i) {
+    text[i] = static_cast<std::uint8_t>(kAlphabet[rng.Next() % n]);
+  }
+  return text;
+}
+
+// Text built from a small set of words that repeat over and over.
+std::vector<std::uint8_t> RepeatingWordsText(std::size_t len) {
+  static const char* kWords[] = {"the",  "quick", "brown", "fox",
+                                 "jumps", "over",  "lazy",  "dog"};
+  const std::size_t kWordCount = sizeof(kWords) / sizeof(kWords[0]);
+  std::vector<std::uint8_t> text;
+  text.reserve(len + 16);
+  std::size_t w = 0;
+  while (text.size() < len) {
+    const char* word = kWords[w % kWordCount];
+    text.insert(text.end(), word, word + std::strlen(word));
+    text.push_back(' ');
+    ++w;
+  }
+  text.resize(len);
+  return text;
+}
+
+// Reads a Wikipedia article from disk and tiles it up to the requested length.
+bool WikipediaText(std::size_t len, std::vector<std::uint8_t>& out) {
+  const char* path = "benchmarks/wikipedia.txt";
+  std::ifstream in(path, std::ios::binary | std::ios::ate);
+  if (!in) return false;
+  std::streamsize size = in.tellg();
+  in.seekg(0, std::ios::beg);
+  std::vector<std::uint8_t> base(static_cast<std::size_t>(size));
+  if (size > 0) in.read(reinterpret_cast<char*>(base.data()), size);
+  if (base.empty()) return false;
+
+  out.clear();
+  out.reserve(len + base.size());
+  while (out.size() < len) {
+    out.insert(out.end(), base.begin(), base.end());
+  }
+  out.resize(len);
+  return true;
+}
+
+// Collects every source file of the project into a single text buffer.
+std::vector<std::uint8_t> CollectProjectSources() {
+  namespace fs = std::filesystem;
+  std::vector<std::uint8_t> out;
+
+  auto append_file = [&](const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    if (!in) return;
+    std::string data((std::istreambuf_iterator<char>(in)),
+                     std::istreambuf_iterator<char>());
+    std::string header = "\n// ===== " + p.generic_string() + " =====\n";
+    out.insert(out.end(), header.begin(), header.end());
+    out.insert(out.end(), data.begin(), data.end());
+  };
+
+  const char* roots[] = {"include", "src", "tests", "benchmarks"};
+  for (const char* root : roots) {
+    std::error_code ec;
+    fs::recursive_directory_iterator it(root, ec);
+    fs::recursive_directory_iterator end;
+    if (ec) {
+      ec.clear();
+      continue;
+    }
+    for (; it != end; it.increment(ec)) {
+      if (ec) {
+        ec.clear();
+        continue;
+      }
+      std::error_code fec;
+      if (!it->is_regular_file(fec)) continue;
+      const std::string ext = it->path().extension().string();
+      if (ext == ".hpp" || ext == ".cpp" || ext == ".h" || ext == ".c") {
+        append_file(it->path());
+      }
+    }
+  }
+  append_file("Makefile");
+  append_file("AGENTS.md");
+  return out;
+}
+
+// ------------------------- encoding + measurement --------------------------
+
+// Builds an LZ-End parsing of the given text using the external toolkit.
+PhraseVector BuildParsing(const std::vector<std::uint8_t>& input) {
+  typedef lzend_phrase<std::uint8_t, std::uint64_t, std::uint64_t> U8Phrase;
+  typedef space_efficient_vector<U8Phrase> U8Vector;
+
+  std::vector<std::uint8_t> text = input;  // compute_lzend takes a mutable buffer
+  U8Vector parsing;
+  compute_lzend<std::uint8_t, std::uint64_t>(text.data(),
+                                             static_cast<std::uint64_t>(text.size()),
+                                             &parsing);
+
+  PhraseVector out;
+  for (std::uint64_t i = 0; i < parsing.size(); ++i) {
+    Phrase p;
+    p.m_char = static_cast<char>(parsing[i].m_char);
+    p.m_link = parsing[i].m_link;
+    p.m_len = parsing[i].m_len;
+    out.push_back(p);
+  }
+  return out;
+}
+
+std::vector<std::uint8_t> CharExtractor(const Phrase& p) {
+  return {static_cast<std::uint8_t>(p.m_char)};
+}
+
+std::vector<std::uint8_t> LinkExtractor(const Phrase& p) {
+  std::vector<std::uint8_t> bytes(sizeof(std::uint64_t));
+  std::memcpy(bytes.data(), &p.m_link, sizeof(std::uint64_t));
+  return bytes;
+}
+
+// Exponent part of the split link: the largest power of two not exceeding the
+// link, i.e. floor(log2(link)).  Stored in its own wavelet tree.
+std::vector<std::uint8_t> LinkExponentExtractor(const Phrase& p) {
+  std::uint64_t link = p.m_link;
+  int exp = link ? (63 - __builtin_clzll(link)) : 0;
+  return {static_cast<std::uint8_t>(exp)};
+}
+
+// Remainder part of the split link: link - 2^exponent, stored using the
+// minimal number of bytes (ceil(exponent / 8)).  Stored in its own wavelet tree.
+std::vector<std::uint8_t> LinkRemainderExtractor(const Phrase& p) {
+  std::uint64_t link = p.m_link;
+  int exp = link ? (63 - __builtin_clzll(link)) : 0;
+  std::uint64_t remainder = link - (1ULL << exp);
+  int rem_bytes = (exp + 7) / 8;
+  std::vector<std::uint8_t> bytes;
+  bytes.reserve(rem_bytes);
+  for (int i = 0; i < rem_bytes; ++i) {
+    bytes.push_back(static_cast<std::uint8_t>((remainder >> (8 * i)) & 0xFF));
+  }
+  return bytes;
+}
+
+struct Measurement {
+  std::size_t retained = 0;
+  std::size_t peak = 0;
+};
+
+// Builds the full encoding (Elias-Fano lengths + Huffman shaped wavelet trees
+// for the remaining fields) and reports the memory it consumes.  When
+// split_link is true the link field is encoded as exponent + remainder instead
+// of a raw 64-bit value.
+Measurement Measure(const PhraseVector& phrases, std::uint64_t text_len,
+                    bool split_link) {
+  Measurement result;
+
+  g_outstanding = 0;
+  g_peak = 0;
+  g_counting = true;
+
+  {
+    EliasFanoCoder lengths;
+    lengths.build(const_cast<PhraseVector&>(phrases),
+                  static_cast<int>(text_len));
+
+    HuffmanShapedWaveletTree chars;
+    chars.build(const_cast<PhraseVector&>(phrases), CharExtractor);
+
+    HuffmanShapedWaveletTree links;
+    HuffmanShapedWaveletTree exponents;
+    HuffmanShapedWaveletTree remainders;
+    if (split_link) {
+      // Exponent and remainder are each stored in their own wavelet tree.
+      exponents.build(const_cast<PhraseVector&>(phrases),
+                      LinkExponentExtractor);
+      remainders.build(const_cast<PhraseVector&>(phrases),
+                       LinkRemainderExtractor);
+    } else {
+      links.build(const_cast<PhraseVector&>(phrases), LinkExtractor);
+    }
+
+    result.retained = g_outstanding;
+    result.peak = g_peak;
+  }
+
+  g_counting = false;
+  return result;
+}
+
+// Returns the total compressed size (sum of the compressed 8 KiB blocks).
+std::size_t MeasureZstd(const std::vector<std::uint8_t>& text) {
+  zstd_block::Result compressed = zstd_block::Compress(text);
+  return compressed.total_compressed;
+}
+
+void RunCase(const char* label, const std::vector<std::uint8_t>& text) {
+  PhraseVector phrases = BuildParsing(text);
+  std::uint64_t text_len = static_cast<std::uint64_t>(text.size());
+
+  Measurement raw = Measure(phrases, text_len, /*split_link=*/false);
+  Measurement split = Measure(phrases, text_len, /*split_link=*/true);
+  std::size_t zstd_bytes = MeasureZstd(text);
+
+  std::size_t count = phrases.size();
+  double raw_bytes_per_phrase =
+      count ? static_cast<double>(raw.retained) / static_cast<double>(count) : 0.0;
+  double split_bytes_per_phrase =
+      count ? static_cast<double>(split.retained) / static_cast<double>(count) : 0.0;
+  double raw_bits_per_byte =
+      text_len
+          ? (static_cast<double>(raw.retained) * 8.0) /
+                static_cast<double>(text_len)
+          : 0.0;
+  double split_bits_per_byte =
+      text_len
+          ? (static_cast<double>(split.retained) * 8.0) /
+                static_cast<double>(text_len)
+          : 0.0;
+  double zstd_bits_per_byte =
+      text_len
+          ? (static_cast<double>(zstd_bytes) * 8.0) /
+                static_cast<double>(text_len)
+          : 0.0;
+
+  std::printf(
+      "%-14s text_len=%-9llu phrases=%-8zu\n"
+      "  raw-link   retained=%-10zu peak=%-10zu bytes/phrase=%.2f "
+      "bits/input_byte=%.3f\n"
+      "  split-link retained=%-10zu peak=%-10zu bytes/phrase=%.2f "
+      "bits/input_byte=%.3f\n"
+      "  zstd-8k    compressed=%-9zu blocks=%-6zu "
+      "bits/input_byte=%.3f\n",
+      label, static_cast<unsigned long long>(text_len), count, raw.retained,
+      raw.peak, raw_bytes_per_phrase, raw_bits_per_byte, split.retained,
+      split.peak, split_bytes_per_phrase, split_bits_per_byte, zstd_bytes,
+      (text.size() + zstd_block::kDefaultBlockSize - 1) /
+          zstd_block::kDefaultBlockSize,
+      zstd_bits_per_byte);
+  std::fflush(stdout);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
+  std::printf(
+      "Memory benchmark: full LZ-End phrase encoding\n"
+      "  lengths -> Elias-Fano, other fields -> Huffman shaped wavelet tree\n"
+      "  (phrases are produced by the LZ-End parser from real text)\n"
+      "  each case is reported as: raw 64-bit link vs. exponent+remainder, "
+      "plus zstd on 8 KiB blocks\n\n");
+
+  std::size_t size = 16u << 20;  // 16 MiB of text per generated category
+  if (argc > 1) {
+    size = static_cast<std::size_t>(std::strtoull(argv[1], nullptr, 10));
+  }
+
+  RunCase("random", RandomText(size, 0xDEADBEEFULL));
+  RunCase("repeating", RepeatingWordsText(size));
+
+  std::vector<std::uint8_t> wiki;
+  if (WikipediaText(size, wiki)) {
+    RunCase("wikipedia", wiki);
+  } else {
+    std::printf("wikipedia     skipped (file not found)\n");
+  }
+
+  std::vector<std::uint8_t> code = CollectProjectSources();
+  if (!code.empty()) {
+    // Persist the combined text so it can be inspected as a single file.
+    std::ofstream ofs("benchmarks/project_sources.txt", std::ios::binary);
+    if (ofs) {
+      ofs.write(reinterpret_cast<const char*>(code.data()),
+                static_cast<std::streamsize>(code.size()));
+    }
+    RunCase("source-code", code);
+  } else {
+    std::printf("source-code   skipped (no sources found)\n");
+  }
+
+  return 0;
+}
+// ===== Makefile =====
+CXX = g++
+CXXFLAGS = -Wall -Wextra -std=c++17 -Iinclude -Iexternal/lz-end-toolkit/include -Iexternal/lz-end-toolkit/extras/in-ram-parser/include
+BUILD_DIR = build
+TARGET = $(BUILD_DIR)/triplets
+OBJS = $(BUILD_DIR)/main.o $(BUILD_DIR)/utils.o $(BUILD_DIR)/simple_writer.o $(BUILD_DIR)/simple_reader.o $(BUILD_DIR)/huffman_writer.o $(BUILD_DIR)/huffman_reader.o $(BUILD_DIR)/huffman_encoder.o $(BUILD_DIR)/huffman_decoder.o $(BUILD_DIR)/bit_reader.o $(BUILD_DIR)/bit_writer.o
+GTEST_DIR = C:\Program Files\gtest\googletest-1.18.0
+CXXFLAGS += -I"$(GTEST_DIR)\googletest\include"
+LDFLAGS = -L"$(GTEST_DIR)\lib"
+
+all: $(TARGET)
+
+$(TARGET): $(OBJS)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ $(OBJS)
+
+$(BUILD_DIR)/main.o: main.cpp
+	@if not exist $(BUILD_DIR) mkdir $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) -c main.cpp -o $(BUILD_DIR)/main.o
+
+$(BUILD_DIR)/simple_writer.o: src/base_coder/simple_writer.cpp include/simple_coder/simple_writer.hpp
+	@if not exist $(BUILD_DIR) mkdir $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) -c src/base_coder/simple_writer.cpp -o $(BUILD_DIR)/simple_writer.o
+
+$(BUILD_DIR)/simple_reader.o: src/base_coder/simple_reader.cpp include/simple_coder/simple_reader.hpp
+	@if not exist $(BUILD_DIR) mkdir $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) -c src/base_coder/simple_reader.cpp -o $(BUILD_DIR)/simple_reader.o
+
+$(BUILD_DIR)/huffman_writer.o: src/huffman_coder/huffman_writer.cpp include/huffman_coder/huffman_writer.hpp
+	@if not exist $(BUILD_DIR) mkdir $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) -c src/huffman_coder/huffman_writer.cpp -o $(BUILD_DIR)/huffman_writer.o
+
+$(BUILD_DIR)/huffman_reader.o: src/huffman_coder/huffman_reader.cpp include/huffman_coder/huffman_reader.hpp
+	@if not exist $(BUILD_DIR) mkdir $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) -c src/huffman_coder/huffman_reader.cpp -o $(BUILD_DIR)/huffman_reader.o
+
+$(BUILD_DIR)/huffman_encoder.o: src/huffman_coder/huffman_encoder.cpp include/huffman_coder/huffman_encoder.hpp
+	@if not exist $(BUILD_DIR) mkdir $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) -c src/huffman_coder/huffman_encoder.cpp -o $(BUILD_DIR)/huffman_encoder.o
+
+$(BUILD_DIR)/huffman_decoder.o: src/huffman_coder/huffman_decoder.cpp include/huffman_coder/huffman_decoder.hpp
+	@if not exist $(BUILD_DIR) mkdir $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) -c src/huffman_coder/huffman_decoder.cpp -o $(BUILD_DIR)/huffman_decoder.o
+
+$(BUILD_DIR)/bit_reader.o: src/utils/bit_reader.cpp include/utils/bit_reader.hpp
+	@if not exist $(BUILD_DIR) mkdir $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) -c src/utils/bit_reader.cpp -o $(BUILD_DIR)/bit_reader.o
+
+$(BUILD_DIR)/bit_writer.o: src/utils/bit_writer.cpp include/utils/bit_writer.hpp
+	@if not exist $(BUILD_DIR) mkdir $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) -c src/utils/bit_writer.cpp -o $(BUILD_DIR)/bit_writer.o
+
+$(BUILD_DIR)/utils.o: src/base_coder/utils_shim.cpp
+	@if not exist $(BUILD_DIR) mkdir $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) -c src/base_coder/utils_shim.cpp -o $(BUILD_DIR)/utils.o
+
+test: $(BUILD_DIR)/test_writer
+
+$(BUILD_DIR)/test_writer: tests/test_writer.cpp \
+  src/base_coder/simple_writer.cpp src/base_coder/simple_reader.cpp \
+  src/huffman_coder/huffman_writer.cpp src/huffman_coder/huffman_reader.cpp \
+  src/huffman_coder/huffman_encoder.cpp src/huffman_coder/huffman_decoder.cpp \
+  src/utils/bit_reader.cpp src/utils/bit_writer.cpp src/base_coder/utils_shim.cpp
+	@if not exist $(BUILD_DIR) mkdir $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) -static -L"$(GTEST_DIR)\lib" -o $@ \
+	  tests/test_writer.cpp \
+	  src/base_coder/simple_writer.cpp src/base_coder/simple_reader.cpp \
+	  src/huffman_coder/huffman_writer.cpp src/huffman_coder/huffman_reader.cpp \
+	  src/huffman_coder/huffman_encoder.cpp src/huffman_coder/huffman_decoder.cpp \
+	  src/utils/bit_reader.cpp src/utils/bit_writer.cpp src/base_coder/utils_shim.cpp \
+	  -lgtest -lgtest_main -lpthread
+
+test_bit: $(BUILD_DIR)/test_bit_vector
+
+$(BUILD_DIR)/test_bit_vector: tests/test_bit_vector.cpp src/utils/bit_vector.cpp src/utils/bit_writer.cpp
+	@if not exist $(BUILD_DIR) mkdir $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) -static -L"$(GTEST_DIR)\lib" -o $@ tests/test_bit_vector.cpp src/utils/bit_vector.cpp src/utils/bit_writer.cpp -lgtest -lgtest_main -lpthread
+
+test_ef: $(BUILD_DIR)/test_elias_fano
+
+$(BUILD_DIR)/test_elias_fano: tests/test_elias_fano.cpp src/utils/elias_fano_coder.cpp src/utils/bit_vector.cpp src/utils/bit_writer.cpp src/base_coder/utils_shim.cpp
+	@if not exist $(BUILD_DIR) mkdir $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) -static -L"$(GTEST_DIR)\lib" -o $@ tests/test_elias_fano.cpp src/utils/elias_fano_coder.cpp src/utils/bit_vector.cpp src/utils/bit_writer.cpp src/base_coder/utils_shim.cpp -lgtest -lgtest_main -lpthread
+
+test_wt: $(BUILD_DIR)/test_huffman_wavelet_tree
+
+$(BUILD_DIR)/test_huffman_wavelet_tree: tests/test_huffman_wavelet_tree.cpp src/huffman_coder/huffman_shaped_wavelet_tree.cpp src/huffman_coder/huffman_encoder.cpp src/utils/bit_vector.cpp src/utils/bit_writer.cpp src/base_coder/utils_shim.cpp
+	@if not exist $(BUILD_DIR) mkdir $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) -static -L"$(GTEST_DIR)\lib" -o $@ tests/test_huffman_wavelet_tree.cpp src/huffman_coder/huffman_shaped_wavelet_tree.cpp src/huffman_coder/huffman_encoder.cpp src/utils/bit_vector.cpp src/utils/bit_writer.cpp src/base_coder/utils_shim.cpp -lgtest -lgtest_main -lpthread
+
+benchmark: $(BUILD_DIR)/memory_benchmark
+
+ZSTD_DIR = external/zstd
+ZSTD_AMALGAM = $(ZSTD_DIR)/build/single_file_libs/zstd.c
+
+$(ZSTD_AMALGAM): $(ZSTD_DIR)/build/single_file_libs/combine.py $(ZSTD_DIR)/build/single_file_libs/zstd-in.c
+	cd $(ZSTD_DIR)\build\single_file_libs && python combine.py -r ../../lib -x legacy/zstd_legacy.h -o zstd.c zstd-in.c
+
+$(BUILD_DIR)/zstd.o: $(ZSTD_AMALGAM)
+	@if not exist $(BUILD_DIR) mkdir $(BUILD_DIR)
+	gcc -O2 -I$(ZSTD_DIR)/lib -c $(ZSTD_AMALGAM) -o $(BUILD_DIR)/zstd.o
+
+$(BUILD_DIR)/memory_benchmark: benchmarks/memory_benchmark.cpp src/zstd_block_compressor.cpp src/utils/elias_fano_coder.cpp src/huffman_coder/huffman_shaped_wavelet_tree.cpp src/huffman_coder/huffman_encoder.cpp src/utils/bit_vector.cpp src/utils/bit_writer.cpp src/base_coder/utils_shim.cpp $(BUILD_DIR)/zstd.o
+	@if not exist $(BUILD_DIR) mkdir $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) -static -O2 -I$(ZSTD_DIR)/lib -o $@ benchmarks/memory_benchmark.cpp src/zstd_block_compressor.cpp src/utils/elias_fano_coder.cpp src/huffman_coder/huffman_shaped_wavelet_tree.cpp src/huffman_coder/huffman_encoder.cpp src/utils/bit_vector.cpp src/utils/bit_writer.cpp src/base_coder/utils_shim.cpp $(BUILD_DIR)/zstd.o -lpthread
+
+// ===== AGENTS.md =====
+# Project Name
+
+This project contains fast compression library, based on LZ-End algorithm and its modifications
+
+## Code Style
+
+- Use google C/C++ style for this project
+
+## Testing
+
+- Write unit tests for all business logic
+- Maintain >80% code coverage
+- Use GTest for testing
+
+## General Rules
+
+- Write optimized code
+- If you don't shure, if this change is necessary, ask user first
+- Do not change code back if you see that it changed since the last time you saw it

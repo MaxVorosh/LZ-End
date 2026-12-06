@@ -1,0 +1,67 @@
+Data compression
+================
+
+Data compression is the process of encoding information using fewer bits than
+the original representation. A particular implementation of the compression
+process is called a compressor. The decompressed data is a reconstruction of
+the original data, and the process of reversing the compression is called
+decompression.
+
+Compression is useful because it reduces the resources needed to store and
+transmit data. Computational resources are consumed in the compression process
+and, usually, in the reversal of the process. Data compression is subject to a
+space-time complexity trade-off. For instance, a compression scheme for video
+may require expensive hardware for the video to be decompressed fast enough to
+be viewed as it is being decompressed, or the video must be decompressed in
+advance before watching.
+
+Lossless compression
+--------------------
+
+Lossless data compression algorithms usually exploit statistical redundancy to
+represent data without losing any information. Lossless compression is possible
+because most real-world data exhibits statistical redundancy. For example, an
+image may have areas where the color is the same for several consecutive pixels;
+a common approach to compress such data is to encode a run of identical pixels
+as a single value together with the length of the run. The Lempel-Ziv family of
+algorithms is a very popular class of lossless compressors. The two most widely
+used algorithms in this family are LZ77 and LZ78. They are named after Abraham
+Lempel and Jacob Ziv, who published them in 1977 and 1978.
+
+The LZ77 algorithm works with a sliding window that moves over the input. The
+window is divided into a search buffer, which contains the text that has already
+been encoded, and a look-ahead buffer, which contains the text that is about to
+be encoded. The compressor searches the search buffer for the longest match with
+the beginning of the look-ahead buffer. When a match is found, the compressor
+emits a reference to the match, consisting of a distance and a length. When no
+useful match is found, the compressor emits a literal symbol.
+
+The LZ78 algorithm builds a dictionary of phrases that have been seen so far.
+Each phrase in the dictionary is assigned an index. The compressor emits the
+index of the longest phrase that matches the input, together with the next
+symbol after the phrase. The decompressor reconstructs the dictionary in exactly
+the same way as the compressor, so the dictionary does not need to be stored.
+
+LZ-End parsing
+--------------
+
+LZ-End is a variant of the Lempel-Ziv parsing that produces a sequence of
+phrases. Each phrase consists of a literal character, a link to a previous
+occurrence, and a length. The phrases cover the whole input without overlaps.
+The representation is attractive because the phrases can be encoded with a
+combination of an Elias-Fano structure for the lengths and a Huffman shaped
+wavelet tree for the remaining fields. Elias-Fano is a succinct data structure
+that stores a monotone sequence of integers in close to the information-theoretic
+lower bound. A wavelet tree is a binary tree that represents a sequence over an
+alphabet and supports rank and select queries in logarithmic time.
+
+Applications
+------------
+
+Data compression is used in many applications. Lossless compression is used for
+archiving, for text, for source code, and for any data where the exact
+reconstruction is required. Lossy compression is used for images, audio, and
+video, where a small loss of quality is acceptable in exchange for much higher
+compression ratios. Modern compressors combine several techniques, including
+dictionary methods, statistical methods, and context mixing, to achieve better
+ratios than any single method alone.

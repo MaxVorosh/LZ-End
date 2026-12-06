@@ -85,3 +85,19 @@ test_wt: $(BUILD_DIR)/test_huffman_wavelet_tree
 $(BUILD_DIR)/test_huffman_wavelet_tree: tests/test_huffman_wavelet_tree.cpp src/huffman_coder/huffman_shaped_wavelet_tree.cpp src/huffman_coder/huffman_encoder.cpp src/utils/bit_vector.cpp src/utils/bit_writer.cpp src/base_coder/utils_shim.cpp
 	@if not exist $(BUILD_DIR) mkdir $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -static -L"$(GTEST_DIR)\lib" -o $@ tests/test_huffman_wavelet_tree.cpp src/huffman_coder/huffman_shaped_wavelet_tree.cpp src/huffman_coder/huffman_encoder.cpp src/utils/bit_vector.cpp src/utils/bit_writer.cpp src/base_coder/utils_shim.cpp -lgtest -lgtest_main -lpthread
+
+benchmark: $(BUILD_DIR)/memory_benchmark
+
+ZSTD_DIR = external/zstd
+ZSTD_AMALGAM = $(ZSTD_DIR)/build/single_file_libs/zstd.c
+
+$(ZSTD_AMALGAM): $(ZSTD_DIR)/build/single_file_libs/combine.py $(ZSTD_DIR)/build/single_file_libs/zstd-in.c
+	cd $(ZSTD_DIR)\build\single_file_libs && python combine.py -r ../../lib -x legacy/zstd_legacy.h -o zstd.c zstd-in.c
+
+$(BUILD_DIR)/zstd.o: $(ZSTD_AMALGAM)
+	@if not exist $(BUILD_DIR) mkdir $(BUILD_DIR)
+	gcc -O2 -I$(ZSTD_DIR)/lib -c $(ZSTD_AMALGAM) -o $(BUILD_DIR)/zstd.o
+
+$(BUILD_DIR)/memory_benchmark: benchmarks/memory_benchmark.cpp src/zstd_block_compressor.cpp src/utils/elias_fano_coder.cpp src/huffman_coder/huffman_shaped_wavelet_tree.cpp src/huffman_coder/huffman_encoder.cpp src/utils/bit_vector.cpp src/utils/bit_writer.cpp src/base_coder/utils_shim.cpp $(BUILD_DIR)/zstd.o
+	@if not exist $(BUILD_DIR) mkdir $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) -static -O2 -I$(ZSTD_DIR)/lib -o $@ benchmarks/memory_benchmark.cpp src/zstd_block_compressor.cpp src/utils/elias_fano_coder.cpp src/huffman_coder/huffman_shaped_wavelet_tree.cpp src/huffman_coder/huffman_encoder.cpp src/utils/bit_vector.cpp src/utils/bit_writer.cpp src/base_coder/utils_shim.cpp $(BUILD_DIR)/zstd.o -lpthread
